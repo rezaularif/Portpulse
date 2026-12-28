@@ -14,10 +14,10 @@ priv fn canvas(h:Host,height:f64,night:bool) -> Canvas needs { UI } {
     let image = UI.size(get(UI.cls(c"NSImage"),c"alloc"),UI.sel(c"initWithSize:"),pair(352.0,height))
     call(image,c"lockFocus")
     Canvas { image:image,atlas:h.atlas,height:height,night:night,
-        ink:tint(night,0x1b2745,0xf1f4ff),muted:tint(night,0x56647c,0xb9c5db),
-        accent:tint(night,0x295faf,0x99c6ff),base:tint(night,0xfffefa,0x1c202a),
-        rule:tint(night,0xe8e6e3,0x353c49),footer:tint(night,0xf6f5f2,0x252a36),
-        head:tint(night,0xd8f1ff,0x213250) }
+        ink:tint(night,0x1b2745,0xf3f2f2),muted:tint(night,0x56647c,0xaaa9ae),
+        accent:tint(night,0x295faf,0xd6cced),base:tint(night,0xfffefa,0x151516),
+        rule:tint(night,0xe8e6e3,0x2c2c2e),footer:tint(night,0xf6f5f2,0x1b1b1c),
+        head:tint(night,0xd8f1ff,0x1a1a1b) }
 }
 priv fn flip(c:Canvas,r:Rect) -> Rect { rect(r.x,c.height-r.y-r.h,r.w,r.h) }
 priv fn path(c:Canvas,r:Rect,radius:f64) -> u64 needs { UI } {
@@ -103,4 +103,44 @@ priv fn position(h:Host,height:f64) -> f64 needs { UI } {
     let top=std.num.min(bar.y,safe.y+safe.h)
     UI.place(h.panel,UI.sel(c"setFrame:display:"),rect(x,top-height-2.0,352.0,height),true)
     std.num.clamp(cx-x,24.0,328.0)
+}
+
+// Use AppKit gradients inside the original paths so appearance never changes
+// the size or position of a control. The event pool owns the gradients.
+priv fn ramp(start:u64,end:u64) -> u64 needs { UI } {
+    let grad=UI.init_gradient(get(UI.cls(c"NSGradient"),c"alloc"),
+        UI.sel(c"initWithStartingColor:endingColor:"),color(start),color(end))
+    get(grad,c"autorelease")
+}
+priv fn shade(c:Canvas,r:Rect,radius:f64,top:u64,bottom:u64) needs { UI } {
+    UI.gradient(ramp(top,bottom),UI.sel(c"drawInBezierPath:angle:"),path(c,r,radius),270.0)
+}
+priv fn dark_button(c:Canvas,r:Rect,radius:f64,hover:bool) needs { UI } {
+    let rim=if hover {0x6a686f} else {0x515154}
+    shade(c,r,radius,rim,0x353537)
+    let inner=rect(r.x+0.5,r.y+0.5,r.w-1.0,r.h-1.0)
+    shade(c,inner,radius-0.5,if hover {0x363538} else {0x272729},if hover {0x29282c} else {0x202021})
+}
+// A narrow pool of violet light just above the hairline. Scale the drawing
+// context locally so the falloff stays soft without tinting the whole panel.
+priv fn night_light(c:Canvas) needs { UI } {
+    let ctx=UI.cls(c"NSGraphicsContext")
+    call(ctx,c"saveGraphicsState")
+    call(path(c,rect(0.0,10.0,352.0,51.5),0.0),c"addClip")
+    let transform=get(UI.cls(c"NSAffineTransform"),c"transform")
+    UI.axis(transform,UI.sel(c"translateXBy:yBy:"),164.0,c.height-62.0)
+    UI.axis(transform,UI.sel(c"scaleXBy:yBy:"),1.0,0.22)
+    call(transform,c"concat")
+    let origin=pair(0.0,0.0)
+    UI.radial(ramp(0x392d47,0x1a1a1b),UI.sel(c"drawFromCenter:radius:toCenter:radius:options:"),
+        origin,0.0,origin,125.0,0)
+    call(ctx,c"restoreGraphicsState")
+}
+priv fn night_line(c:Canvas) needs { UI } {
+    box(c,rect(0.0,61.5,352.0,0.5),0.0,0x343436)
+    let sel=UI.sel(c"drawInBezierPath:angle:")
+    UI.gradient(ramp(0x343436,0x8365be),sel,path(c,rect(38.0,61.5,78.0,0.5),0.0),0.0)
+    UI.gradient(ramp(0x8365be,0xffd9d0),sel,path(c,rect(116.0,61.5,48.0,0.5),0.0),0.0)
+    UI.gradient(ramp(0xffd9d0,0x87649c),sel,path(c,rect(164.0,61.5,50.0,0.5),0.0),0.0)
+    UI.gradient(ramp(0x87649c,0x343436),sel,path(c,rect(214.0,61.5,78.0,0.5),0.0),0.0)
 }

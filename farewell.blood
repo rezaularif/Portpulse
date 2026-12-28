@@ -35,7 +35,7 @@ priv fn leaving(s:State) -> u64 {
 }
 priv fn stopped(c:Canvas,e:Farewell,mid:f64) needs { UI } {
     let red=tint(c.night,0xc9373d,0xff9ca3)
-    box(c,rect(19.0,mid-12.0,24.0,24.0),7.0,tint(c.night,0xffe8e4,0x452b35))
+    box(c,rect(19.0,mid-12.0,24.0,24.0),7.0,tint(c.night,0xffe8e4,0x39262a))
     box(c,rect(26.0,mid-5.0,10.0,10.0),1.0,red)
     text(c,e.name,60.0,mid-18.0,240.0,14.0,0.3,c.muted)
     text(c,"Port ${e.port} closed",60.0,mid+2.0,244.0,12.0,0.08,c.muted)
@@ -82,7 +82,7 @@ priv fn run_away(c:Canvas,id:u64,age:u64,running:bool) needs { UI } {
             if id==5 { w+=16.0*u; h-=28.0*u; base-=hop*0.35 }
             if id==6 { base-=u*29.0+hop; x+=hop*0.6 }
             if f>2 {
-                let trail=tint(c.night,0x98abc8,0x768eb1)
+                let trail=tint(c.night,0x98abc8,0xa399b0)
                 for k in 0..3 {
                     let px=x-dir*(38.0+k.to_f64()*9.0)
                     box(c,rect(px,base-14.0-k.to_f64()*6.0,if k%2==0 {9.0} else {5.0},3.0),0.0,trail)
@@ -109,9 +109,14 @@ priv fn confirmation(c:Canvas,s:State,idx:u64,t:u64,mut hits:Vec<Hit>) needs { U
     center(c,"Stop ${row.name}?",159.0,17.0,0.38,c.ink)
     center(c,"${row.command}  ·  PID ${row.pid}",184.0,13.0,0.12,c.muted)
     center(c,"Close ${if row.ports.contains(",") {"ports"} else {"port"}} ${row.ports} and quit this process?",204.0,12.5,0.06,c.muted)
-    let bg=tint(c.night,0xeef0f5,0x343d50)
-    box(c,rect(41.0,239.0,129.0,33.0),9.0,if s.hover==3 {c.rule} else {bg})
-    box(c,rect(182.0,239.0,129.0,33.0),9.0,if s.hover==6 {0xb42a38} else {0xce3340})
+    if c.night {
+        dark_button(c,rect(41.0,239.0,129.0,33.0),9.0,s.hover==3)
+        shade(c,rect(182.0,239.0,129.0,33.0),9.0,0x885257,0x563538)
+        shade(c,rect(182.5,239.5,128.0,32.0),8.5,if s.hover==6 {0x66373b} else {0x47292d},0x302124)
+    } else {
+        box(c,rect(41.0,239.0,129.0,33.0),9.0,if s.hover==3 {c.rule} else {0xeef0f5})
+        box(c,rect(182.0,239.0,129.0,33.0),9.0,if s.hover==6 {0xb42a38} else {0xce3340})
+    }
     text(c,"Cancel",84.0,247.0,84.0,13.0,0.28,c.ink)
     text(c,"Stop",232.0,247.0,68.0,13.0,0.32,0xffffff)
     add(mut hits,3,"Cancel",41.0,239.0,129.0,33.0)

@@ -35,6 +35,10 @@ extern service UI {
     fn window(o:u64,s:u64,move r:Rect,mask:u64,back:u64,delayed:bool) -> u64 = "objc_msgSend";
     fn round(o:u64,s:u64,move r:Rect,x:f64,y:f64) -> u64 = "objc_msgSend";
     fn paint(o:u64,s:u64,move r:Rect,move src:Rect,op:u64,alpha:f64) = "objc_msgSend";
+    fn init_gradient(o:u64,s:u64,start:u64,end:u64) -> u64 = "objc_msgSend";
+    fn gradient(o:u64,s:u64,path:u64,angle:f64) = "objc_msgSend";
+    fn radial(o:u64,s:u64,move start:Pair,r1:f64,move end:Pair,r2:f64,options:u64) = "objc_msgSend";
+    fn axis(o:u64,s:u64,x:f64,y:f64) = "objc_msgSend";
     fn color(o:u64,s:u64,r:f64,g:f64,b:f64,a:f64) -> u64 = "objc_msgSend";
     fn string(o:u64,s:u64,bytes:[u8],enc:u64) -> u64 = "objc_msgSend";
     fn data(o:u64,s:u64,bytes:[u8]) -> u64 = "objc_msgSend";
