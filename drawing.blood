@@ -85,6 +85,8 @@ priv fn sync_buttons(h:Host,hits:Vec<Hit>,height:f64) needs { UI } {
         set(control,c"setBordered:",0)
         set(control,c"setTransparent:",1)
         set(control,c"setToolTip:",ns(hit.label))
+        set(control,c"setAccessibilityElement:",1)
+        set(control,c"setAccessibilityRole:",ns("AXButton"))
         set(control,c"setAccessibilityLabel:",ns(hit.label))
         set(control,c"setTarget:",h.target)
         set(control,c"setTag:",hit.tag)
@@ -92,6 +94,7 @@ priv fn sync_buttons(h:Host,hits:Vec<Hit>,height:f64) needs { UI } {
         set(h.surface,c"addSubview:",control)
         call(control,c"release")
     }
+    set(h.surface,c"setAccessibilityChildren:",get(h.surface,c"subviews"))
 }
 priv fn position(h:Host,height:f64) -> f64 needs { UI } {
     let anchor = get(h.button,c"window")

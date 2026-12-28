@@ -37,7 +37,7 @@ priv fn stopped(c:Canvas,e:Farewell,mid:f64) needs { UI } {
     let red=tint(c.night,0xc9373d,0xff9ca3)
     box(c,rect(19.0,mid-12.0,24.0,24.0),7.0,tint(c.night,0xffe8e4,0x39262a))
     box(c,rect(26.0,mid-5.0,10.0,10.0),1.0,red)
-    text(c,e.name,60.0,mid-18.0,240.0,14.0,0.3,c.muted)
+    text(c,e.name,60.0,mid-18.0,210.0,14.0,0.3,c.muted)
     text(c,"Port ${e.port} closed",60.0,mid+2.0,244.0,12.0,0.08,c.muted)
     text(c,"Stopped",281.0,mid-8.0,62.0,12.0,0.28,red)
 }
@@ -94,6 +94,17 @@ priv fn run_away(c:Canvas,id:u64,age:u64,running:bool) needs { UI } {
         sprite(c,(pose*48+4).to_f64(),(top+2).to_f64(),40.0,40.0,rect(x-w*0.5,base-h,w,h))
     }
 }
+priv fn stop_scope(port:u64,ports:str) -> str {
+    let n=ports.split(", ").len()
+    if n==1 { return "Close port $port and quit this process?" }
+    if n==2 { return "Quit this process and close ports $ports?" }
+    "Quit and close all $n ports, including $port?"
+}
+test "confirmation identifies the selected port and the whole process" {
+    assert stop_scope(9000,"9000")=="Close port 9000 and quit this process?"
+    assert stop_scope(9001,"9000, 9001")=="Quit this process and close ports 9000, 9001?"
+    assert stop_scope(65535,"12345, 34567, 45678, 65535")=="Quit and close all 4 ports, including 65535?"
+}
 priv fn confirmation(c:Canvas,s:State,idx:u64,t:u64,mut hits:Vec<Hit>) needs { UI } {
     if s.page=="leaving" {
         let e=s.exits[s.exits.len()-1]
@@ -108,7 +119,7 @@ priv fn confirmation(c:Canvas,s:State,idx:u64,t:u64,mut hits:Vec<Hit>) needs { U
     run_away(c,s.art.get(art_key(row)) ?? 0,0,false)
     center(c,"Stop ${row.name}?",159.0,17.0,0.38,c.ink)
     center(c,"${row.command}  ·  PID ${row.pid}",184.0,13.0,0.12,c.muted)
-    center(c,"Close ${if row.ports.contains(",") {"ports"} else {"port"}} ${row.ports} and quit this process?",204.0,12.5,0.06,c.muted)
+    center(c,stop_scope(row.port,row.ports),204.0,12.5,0.06,c.muted)
     if c.night {
         dark_button(c,rect(41.0,239.0,129.0,33.0),9.0,s.hover==3)
         shade(c,rect(182.0,239.0,129.0,33.0),9.0,0x885257,0x563538)
@@ -120,7 +131,7 @@ priv fn confirmation(c:Canvas,s:State,idx:u64,t:u64,mut hits:Vec<Hit>) needs { U
     text(c,"Cancel",84.0,247.0,84.0,13.0,0.28,c.ink)
     text(c,"Stop",232.0,247.0,68.0,13.0,0.32,0xffffff)
     add(mut hits,3,"Cancel",41.0,239.0,129.0,33.0)
-    add(mut hits,6,"Stop ${row.command} · ${row.ports}",182.0,239.0,129.0,33.0)
+    add(mut hits,6,"Stop ${row.command} · PID ${row.pid} · ${stop_scope(row.port,row.ports)}",182.0,239.0,129.0,33.0)
 }
 
 test "a stop animation requires successful removal and respects reduced motion" {

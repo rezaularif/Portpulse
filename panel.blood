@@ -3,6 +3,7 @@ priv fn pointer(mut s:State,h:Host,ev:u64,kind:u64) -> bool needs { UI } {
     let p=UI.pair(ev,UI.sel(c"locationInWindow"))
     let y=UI.rect(h.panel,UI.sel(c"frame")).h-p.y
     let range=std.num.max(0.0,s.extent-s.viewport)
+    if range<=0.0 { s.grip= -1.0 }
     if kind==22 && range>0.0 {
         let precise=get(ev,c"hasPreciseScrollingDeltas")%256!=0
         let delta=UI.dbl(ev,UI.sel(c"scrollingDeltaY"))
@@ -123,9 +124,18 @@ priv fn foot(c:Canvas,s:State,mut hits:Vec<Hit>) needs { UI } {
     add(mut hits,4,"Refresh now (⌘R)",197.0,y,46.0,40.0)
     add(mut hits,5,"Quit PortPulse",261.0,y,86.0,40.0)
 }
+priv fn segment(c:Canvas,x:f64,y:f64,w:f64,title:str,active:bool,hover:bool) needs { UI } {
+    let r=rect(x,y,w,24.0)
+    if active {
+        if c.night { shade(c,r,6.0,0x505053,0x39393c) }
+        else { box(c,r,6.0,0xffffff) }
+    } else if hover { box(c,r,6.0,tint(c.night,0xe0e2e9,0x353538)) }
+    let width=width_of(ns(title),attributes(12.0,0.23,c.ink))
+    text(c,title,x+(w-width)*0.5,y+4.0,w,12.0,0.23,c.ink)
+}
 priv fn preferences(c:Canvas,s:State,mut hits:Vec<Hit>,dx:f64) needs { UI } {
     let titles:Vec<str>=["Refresh interval","Show all processes","Animate on stop","Animate icons","Appearance"]
-    let hints:Vec<str>=["Check for running servers","Include apps and services","Let the mascot run away","Play pixel animations on hover"]
+    let hints:Vec<str>=["Check for servers","Include apps and services","Let the mascot run away","Play pixel animations on hover"]
     let checks:Vec<bool>=[false,s.prefs.all,s.prefs.sendoff,s.prefs.motion]
     for i in 0..5 {
         let y=64.0+i.to_f64()*58.0
@@ -135,14 +145,17 @@ priv fn preferences(c:Canvas,s:State,mut hits:Vec<Hit>,dx:f64) needs { UI } {
         if i==4 { continue }
         text(c,hints[i],62.0+dx,y+31.0,232.0,12.0,0.0,c.muted)
         if i==0 {
-            if c.night { dark_button(c,rect(272.0,y+16.0,64.0,26.0),7.0,s.hover==11) }
-            else {
-                box(c,rect(272.0,y+16.0,64.0,26.0),7.0,c.rule)
-                box(c,rect(273.0,y+17.0,62.0,24.0),6.0,0xffffff)
+            let values=delays()
+            box(c,rect(182.0,y+15.0,154.0,28.0),8.0,tint(c.night,0xececf1,0x29292b))
+            for j in 0..values.len() {
+                let seconds=values[j]
+                let x=184.0+j.to_f64()*37.5
+                let active=seconds==s.prefs.interval
+                segment(c,x,y+17.0,37.5,"${seconds}s",active,s.hover==20+j)
+                let unit=if seconds==1 { "second" } else { "seconds" }
+                let status=if active { " · Selected" } else { "" }
+                add(mut hits,20+j,"Refresh every $seconds $unit$status",x,y+13.0,37.5,32.0)
             }
-            text(c,"${s.prefs.interval} sec",280.0,y+21.0,40.0,12.0,0.22,c.ink)
-            text(c,"↻",317.0,y+20.0,16.0,13.0,0.2,c.muted)
-            add(mut hits,11,"Change refresh interval · ${s.prefs.interval} seconds",10.0,y,332.0,58.0)
         } else {
             let on=checks[i]
             let fill=if on {tint(c.night,0x3478ed,0x8064bf)} else {tint(c.night,0xd9dce2,0x414144)}
@@ -156,12 +169,9 @@ priv fn preferences(c:Canvas,s:State,mut hits:Vec<Hit>,dx:f64) needs { UI } {
     for i in 0..3 {
         let x=if i==0 {168.0} else { 231.0+(i-1).to_f64()*52.0 }
         let w=if i==0 {62.0} else {51.0}
-        if i==s.prefs.theme {
-            if c.night { shade(c,rect(x,310.0,w,24.0),6.0,0x505053,0x39393c) }
-            else { box(c,rect(x,310.0,w,24.0),6.0,0xffffff) }
-        }
-        text(c,options[i],x+10.0,314.0,w-12.0,12.0,0.23,c.ink)
-        add(mut hits,15+i,"Appearance · ${options[i]}",x,306.0,w,32.0)
+        segment(c,x,310.0,w,options[i],i==s.prefs.theme,s.hover==15+i)
+        let status=if i==s.prefs.theme { " · Selected" } else { "" }
+        add(mut hits,15+i,"Appearance · ${options[i]}$status",x,306.0,w,32.0)
     }
 }
 priv fn stop_button(c:Canvas,x:f64,y:f64,hover:bool,busy:bool) needs { UI } {
@@ -247,11 +257,32 @@ priv fn field(mut lines:Vec<Line>,key:str,value:str) needs { UI } {
         from=end
     }
 }
+// Keep each port intact. Five full-width port numbers fit in the value column.
+priv fn port_lines(mut lines:Vec<Line>,ports:str) {
+    let values=ports.split(", ")
+    let row=""
+    for i in 0..values.len() {
+        if !row.is_empty() { row.push(", ") }
+        row.push(values[i])
+        if i%5==4 || i+1==values.len() {
+            let first=i<5
+            lines.push(Line {key:if first { "All ports" } else { "" },value:row.clone(),first:first})
+            row=""
+        }
+    }
+}
+test "multi-port details keep even five-digit ports intact" {
+    let lines:Vec<Line>=[]
+    port_lines(mut lines,"10000, 12121, 33333, 44444, 55555, 65535")
+    assert lines.len()==2 && lines[0].first && !lines[1].first
+    assert lines[0].value=="10000, 12121, 33333, 44444, 55555"
+    assert lines[1].value=="65535"
+}
 priv fn detail_lines(row:Server,h:Host) -> Vec<Line> needs { UI } {
     let lines:Vec<Line>=[]
     let date=UI.float_arg(UI.cls(c"NSDate"),UI.sel(c"dateWithTimeIntervalSince1970:"),row.start.to_f64()/1000000.0)
     field(mut lines,"Listening on",row.binding)
-    if row.ports.contains(",") { field(mut lines,"All ports",row.ports) }
+    if row.ports.contains(",") { port_lines(mut lines,row.ports) }
     field(mut lines,"Started",string_of(arg(h.formatter,c"stringFromDate:",date)))
     field(mut lines,"Parent",row.origin.parent)
     field(mut lines,"Parent app",row.origin.ancestor)
@@ -317,8 +348,8 @@ priv fn draw(mut s:State,h:Host,t:u64) needs { UI } {
     }
     if s.page!="ask" && s.page!="leaving" { foot(c,s,mut hits) }
     if s.expires>t {
-        box(c,rect(16.0,height-77.0,320.0,34.0),9.0,tint(c.night,0x344768,0x37363b))
-        text(c,s.message,28.0,height-68.0,296.0,13.0,0.2,0xffffff)
+        box(c,rect(12.0,18.0,328.0,36.0),9.0,tint(c.night,0x344768,0x37363b))
+        text(c,s.message,24.0,28.0,304.0,13.0,0.2,0xffffff)
     }
     if c.night {
         let rim=path(c,rect(0.0,10.0,352.0,height-10.0),18.0)

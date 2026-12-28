@@ -142,14 +142,15 @@ test "duplicate stacks and IPv6 share the listener port" {
 }
 
 
+priv fn delays() -> Vec<u64> { [1,2,5,10] }
 priv fn valid_delay(value: u64) -> bool {
-    value == 1 || value == 2 || value == 5 || value == 10
+    delays().contains(value)
 }
 
-// Native button tags 10–17 belong to the settings view.
+priv fn interval_button(tag:u64) -> bool { tag>=20 && tag<=23 }
 priv fn change_setting(mut prefs:Settings,tag:u64) {
     if tag==10 { prefs=Settings {} }
-    if tag==11 { prefs.interval=match prefs.interval { 1=>2, 2=>5, 5=>10, _=>1 } }
+    if interval_button(tag) { prefs.interval=delays()[tag-20] }
     if tag==12 { prefs.all = !prefs.all }
     if tag==13 { prefs.sendoff = !prefs.sendoff }
     if tag==14 { prefs.motion = !prefs.motion }
@@ -166,10 +167,12 @@ test "settings honor the supported intervals and reset" {
     change_setting(mut prefs,17)
     change_setting(mut prefs,18)
     assert prefs.theme==2
-    for i in 0..4 {
-        change_setting(mut prefs,11)
-        assert valid_delay(prefs.interval)
-        if i==1 { assert prefs.interval==5 }
+    for tag in [23u64,21,22,20] {
+        let expected:u64=match tag { 23=>10, 21=>2, 22=>5, _=>1 }
+        change_setting(mut prefs,tag)
+        assert prefs.interval==expected
+        change_setting(mut prefs,tag)
+        assert prefs.interval==expected && prefs.theme==2
     }
     change_setting(mut prefs,13)
     assert !prefs.sendoff

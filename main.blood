@@ -141,7 +141,7 @@ priv fn choose(mut s:State,tag:u64) needs { UI,Mac } {
     else if tag==6 {
         let id=s.selected.clone()
         if s.page=="ask" { act(mut s,id,false,true) }
-    } else if tag>=10 && tag<=17 {
+    } else if (tag>=10 && tag<=17) || interval_button(tag) {
         change_setting(mut s.prefs,tag)
         save(s.prefs)
         s.night=dark(s.prefs.theme)
@@ -185,19 +185,20 @@ priv fn run() needs { UI,Mac } {
         let kind=get(ev,c"type")
         let local=visible && get(ev,c"window")==h.panel
         let consumed=false
+        let shortcut:u64=0
         if local && kind==10 {
             let code=get(ev,c"keyCode")%65536
             if code==53 {
                 if s.page=="list" { set(h.panel,c"orderOut:",0); visible=false }
                 else { page(mut s,"list") }
                 consumed=true
-            } else if code==15 && get(ev,c"modifierFlags")/1048576%2==1 { choose(mut s,4); consumed=true }
+            } else if code==15 && get(ev,c"modifierFlags")/1048576%2==1 { shortcut=4; consumed=true }
         }
         if local && (kind==22 || kind==5 || kind==1 || kind==2 || kind==6) {
             consumed=pointer(mut s,h,ev,kind)
         }
         if ev!=0 && !consumed { set(h.app,c"sendEvent:",ev) }
-        let tag=get(h.target,c"tag")
+        let tag=if shortcut!=0 { shortcut } else { get(h.target,c"tag") }
         if tag!=0 { set(h.target,c"setTag:",0) }
         if tag==5 { break }
         let tick=now()
@@ -208,7 +209,12 @@ priv fn run() needs { UI,Mac } {
             page(mut s,"list")
             s.changed=0; s.opened=tick; deadline=0
         } else if !visible || get(h.panel,c"isVisible")%256==0 { continue }
-        if tag>1 { choose(mut s,tag); deadline=std.num.min(deadline,tick+s.prefs.interval*1000) }
+        if tag>1 {
+            choose(mut s,tag)
+            if interval_button(tag) || tag==10 || tag==12 || tag==4 {
+                deadline=now()+s.prefs.interval*1000
+            }
+        }
         if s.pending.len()>0 { deadline=std.num.min(deadline,tick+200) }
         if tick>=deadline {
             refresh(mut s)

@@ -134,6 +134,7 @@ priv fn bootstrap() -> Host needs { UI } {
     set(panel,c"setAcceptsMouseMovedEvents:",1)
     set(panel,c"setDelegate:",target)
     let surface = get(UI.cls(c"NSImageView"),c"new")
+    set(surface,c"setAccessibilityRole:",ns("AXGroup"))
     set(panel,c"setContentView:",surface)
     let bar = get(UI.cls(c"NSStatusBar"),c"systemStatusBar")
     let status = get(UI.float_arg(bar,UI.sel(c"statusItemWithLength:"),-1.0),c"retain")

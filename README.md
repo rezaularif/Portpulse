@@ -4,7 +4,7 @@ PortPulse is a menu bar app written in [Blood](https://blood-lang.org/). It show
 
 ## Use
 
-- The menu scans when you open it. It refreshes every second by default. Click the interval in Settings to cycle through 1, 2, 5 and 10 seconds. The circular arrow or Command-R refreshes immediately.
+- The menu scans when you open it. It refreshes every second by default. Choose 1, 2, 5 or 10 seconds in Settings. The countdown restarts when you select an interval. The circular arrow or Command-R refreshes immediately.
 - The default filter recognizes common development runtimes. **Show all processes** includes other readable TCP listeners owned by your current account. A listening socket does not guarantee an HTTP service. Clicking the port opens HTTP in the default browser, using HTTPS for 443 and 8443.
 - **Stop** opens a confirmation with the process ID and affected ports. **Cancel** or Escape goes back. Confirming requests a graceful shutdown of the entire process with SIGTERM. PortPulse checks the process identity and listeners again before sending the signal. It never escalates to a forced kill.
 - The seven pixel mascots are assigned randomly and stay with their listeners across scans. Each makes a different escape in the confirmation view. A stopped marker appears when the listener disappears. The process can ignore SIGTERM or be restarted by a supervisor.
