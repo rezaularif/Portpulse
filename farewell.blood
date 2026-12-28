@@ -1,162 +1,135 @@
 namespace portpulse
 
-// Retain only a tiny, non-interactive drawing after a successful stop.
-// No ghost can ever be selected as a listener or contribute to the count.
-priv struct Farewell {
-    key:str, port:u64, name:str, icon:u64, slot:u64, began:u64 = 0
+priv struct Farewell { key:str, port:u64, name:str, icon:u64, slot:u64, began:u64 = 0 }
+
+@inline(never) priv fn is_live(rows:Vec<Server>, key:str) -> bool {
+    for row in rows { if process_key(row) == key { return true } }
+    false
 }
-priv fn advance(mut s:State,t:u64) needs { UI } {
-    if s.page=="leaving" {
-        let last=s.exits[s.exits.len()-1]
-        if s.pending.contains(last.key) { return }
-        let still=for row in s.rows { if process_key(row)==last.key { break true } } else { false }
-        if !still && s.animate && s.prefs.sendoff && t<s.changed+880 { return }
-        page(mut s,"list")
-        if still { notice(mut s,"The process is still listening.") }
+@overflow(wrap)
+priv fn advance(mut s:State, t:u64) needs { UI } {
+    if s.page == 4 {
+        let last = s.exits[s.exits.len() - 1]
+        if slot_get(s.pending, last.key).is_some() { return }
+        let still = is_live(s.rows, last.key)
+        if !still && s.animate && s.prefs.sendoff && t < s.changed + 880 { return }
+        page(mut s, 0); if still { notice(mut s, "The process is still listening.") }
     }
-    let next:Vec<Farewell>=[]
+    let next:Vec<Farewell> = []
     for item in s.exits {
-        if item.began==0 {
-            if s.pending.contains(item.key) { next.push(item.clone()); continue }
-            let listening=for row in s.rows { if process_key(row)==item.key { break true } } else { false }
-            if listening || s.page!="list" || s.error { continue }
-            let ghost=item.clone()
-            ghost.began=t
-            next.push(move ghost)
-        } else if s.page=="list" && t<item.began+920 { next.push(item.clone()) }
+        if item.began == 0 {
+            if slot_get(s.pending, item.key).is_some() { next.push(item.clone()); continue }
+            if is_live(s.rows, item.key) || s.page != 0 || s.error { continue }
+            let g = item.clone(); g.began = t; next.push(move g)
+        } else if s.page == 0 && t < item.began + 920 { next.push(item.clone()) }
     }
-    if next.len()!=s.exits.len() { invalidate(mut s) }
-    s.exits=move next
+    if next.len() != s.exits.len() { invalidate(mut s) }
+    s.exits = move next
 }
-priv fn leaving(s:State) -> u64 {
-    let n:u64=0
-    for e in s.exits { if e.began>0 { n+=1 } }
-    n
+@overflow(wrap)
+priv fn leaving(s:State) -> u64 { let n:u64 = 0; for e in s.exits { if e.began > 0 { n += 1 } }; n }
+
+priv fn stopped(mut h:Host, e:Farewell, mid:f64) needs { UI } {
+    let red = tint(h.night, 0xc9373d, 0xff9ca3)
+    ibox(mut h, 19, mid - 12.0, 24, 24, 7, tint(h.night, 0xffe8e4, 0x39262a))
+    ibox(mut h, 26, mid - 5.0, 10, 10, 1, red)
+    itext(mut h, e.name, 60, mid - 18.0, 210, 140_30, h.muted)
+    let msg = "Port "; push_u(mut msg, e.port); spush(mut msg, " closed")
+    itext(mut h, msg, 60, mid + 2.0, 244, 120_08, h.muted)
+    itext(mut h, "Stopped", 281, mid - 8.0, 62, 120_28, red)
 }
-priv fn stopped(c:Canvas,e:Farewell,mid:f64) needs { UI } {
-    let red=tint(c.night,0xc9373d,0xff9ca3)
-    box(c,rect(19.0,mid-12.0,24.0,24.0),7.0,tint(c.night,0xffe8e4,0x39262a))
-    box(c,rect(26.0,mid-5.0,10.0,10.0),1.0,red)
-    text(c,e.name,60.0,mid-18.0,210.0,14.0,0.3,c.muted)
-    text(c,"Port ${e.port} closed",60.0,mid+2.0,244.0,12.0,0.08,c.muted)
-    text(c,"Stopped",281.0,mid-8.0,62.0,12.0,0.28,red)
+@inline(never) priv fn center(mut h:Host, value:str, y:u64, sw:u64, ink:u64) needs { UI } {
+    let yf = y.to_f64(); let d = set_attrs(mut h, sw, ink); let obj = ns(value); let sz = measure_str(obj, d)
+    if sz.x <= 316.0 { draw_str(obj, pair((352.0 - fmin(314.0, sz.x)) * 0.5, h.height - yf - sz.y), d) }
+    else { itext(mut h, value, 19, yf, 316, sw, ink) }
 }
-priv fn center(c:Canvas,value:str,y:f64,size:f64,weight:f64,ink:u64) needs { UI } {
-    let w=std.num.min(314.0,width_of(ns(value),attributes(size,weight,ink)))
-    text(c,value,(352.0-w)*0.5,y,316.0,size,weight,ink)
-}
-// Each track reuses its mascot's pixel poses. The runner changes shape and
-// direction, while Cancel and Stop keep the same hit targets throughout.
-priv fn run_away(c:Canvas,id:u64,age:u64,running:bool) needs { UI } {
-    let top=if id<4 {id*44} else {496+(id-4)*44}
-    let step=age/40
-    let x:f64=176.0
-    let base:f64=151.0
-    let w:f64=80.0
-    let h:f64=80.0
-    let pose:u64=0
+@inline(never) @overflow(wrap)
+priv fn run_away(mut h:Host, id:u64, age:u64, running:bool) needs { UI } {
+    let top = if id < 4 { id * 44 } else { 496 + (id - 4) * 44 }
+    let step = age / 40; let x:f64 = 176.0; let base:f64 = 151.0; let w:f64 = 80.0; let ht:f64 = 80.0; let pose:u64 = 0
     if running {
-        if step<6 {
-            let lift:Vec<f64>=[0.0,-5.0,10.0,14.0,9.0,1.0]
-            base-=lift[step]
-            x+=if step%2==0 { -2.0 } else { 2.0 }
-            h+=lift[step]*0.45
-            w-=lift[step]*0.4
-            let red=tint(c.night,0xdd3848,0xff9ca3)
-            box(c,rect(215.0,76.0,5.0,13.0),0.0,red)
-            box(c,rect(215.0,92.0,5.0,5.0),0.0,red)
+        if step < 6 {
+            let lift:f64 = match step { 0 => 0.0, 1 => -5.0, 2 => 10.0, 3 => 14.0, 4 => 9.0, _ => 1.0 }
+            base -= lift; x += if step % 2 == 0 { -2.0 } else { 2.0 }; ht += lift * 0.45; w -= lift * 0.4
+            let red = tint(h.night, 0xdd3848, 0xff9ca3)
+            ibox(mut h, 215, 76.0, 5, 13, 0, red); ibox(mut h, 215, 92.0, 5, 5, 0, red)
         } else {
-            let f=step-6
-            let u=std.num.min(1.0,f.to_f64()/14.0)
-            let left=id==1 || id==3 || id==5
-            let dir:f64=if left {-1.0} else {1.0}
-            x+=dir*(238.0*u*u)
-            pose=f*2%16
-            let bounce:Vec<f64>=[0.0,5.0,8.0,5.0]
-            let hop=bounce[f%4]
-            if id==0 { base-=hop; h+=hop; w-=hop }
-            if id==1 { base-=hop*0.5; x+=if f%2==0 {-3.0} else {3.0} }
-            if id==2 { let a=(f%7).to_f64()/7.0; base-=82.0*a*(1.0-a) }
-            if id==3 { w+=hop*1.35; h-=hop; base-=hop*0.5 }
-            if id==4 { w+=hop; h-=hop*1.6; base-=if f%3==0 { 6.0 } else { 0.0 } }
-            if id==5 { w+=16.0*u; h-=28.0*u; base-=hop*0.35 }
-            if id==6 { base-=u*29.0+hop; x+=hop*0.6 }
-            if f>2 {
-                let trail=tint(c.night,0x98abc8,0xa399b0)
+            let f = step - 6; let u = fmin(1.0, f.to_f64() / 14.0)
+            let dir:f64 = if id == 1 || id == 3 || id == 5 { -1.0 } else { 1.0 }
+            x += dir * (238.0 * u * u); pose = f * 2 % 16
+            let hop:f64 = match f % 4 { 0 => 0.0, 1 => 5.0, 2 => 8.0, _ => 5.0 }
+            match id {
+                0 => { base -= hop; ht += hop; w -= hop }
+                1 => { base -= hop * 0.5; x += if f % 2 == 0 { -3.0 } else { 3.0 } }
+                2 => { let a = (f % 7).to_f64() / 7.0; base -= 82.0 * a * (1.0 - a) }
+                3 => { w += hop * 1.35; ht -= hop; base -= hop * 0.5 }
+                4 => { w += hop; ht -= hop * 1.6; base -= if f % 3 == 0 { 6.0 } else { 0.0 } }
+                5 => { w += 16.0 * u; ht -= 28.0 * u; base -= hop * 0.35 }
+                _ => { base -= u * 29.0 + hop; x += hop * 0.6 }
+            }
+            if f > 2 {
+                let trail = tint(h.night, 0x98abc8, 0xa399b0)
                 for k in 0..3 {
-                    let px=x-dir*(38.0+k.to_f64()*9.0)
-                    box(c,rect(px,base-14.0-k.to_f64()*6.0,if k%2==0 {9.0} else {5.0},3.0),0.0,trail)
+                    box(mut h, x - dir * (38.0 + k.to_f64() * 9.0), base - 14.0 - k.to_f64() * 6.0, if k % 2 == 0 { 9.0 } else { 5.0 }, 3.0, 0.0, trail)
                 }
             }
         }
     }
-    if age<840 || !running {
-        sprite(c,(pose*48+4).to_f64(),(top+2).to_f64(),40.0,40.0,rect(x-w*0.5,base-h,w,h))
-    }
+    if age < 840 || !running { sprite(h, (pose * 48 + 4).to_f64(), (top + 2).to_f64(), 40.0, 40.0, x - w * 0.5, base - ht, w, ht) }
 }
-priv fn stop_scope(port:u64,ports:str) -> str {
-    let n=ports.split(", ").len()
-    if n==1 { return "Close port $port and quit this process?" }
-    if n==2 { return "Quit this process and close ports $ports?" }
-    "Quit and close all $n ports, including $port?"
+@overflow(wrap)
+priv fn stop_scope(port:u64, ports:str) -> str {
+    let b:[u8] = ports; let n:u64 = 1
+    for i in 0..b.len() { if b[i] == ',' { n += 1 } }
+    if n == 2 { return cat3("Quit this process and close ports ", ports, "?") }
+    let s = if n == 1 { "Close port " } else { "Quit and close all " }
+    if n > 2 { push_u(mut s, n); spush(mut s, " ports, including ") }
+    push_u(mut s, port); spush(mut s, if n == 1 { " and quit this process?" } else { "?" }); move s
 }
-test "confirmation identifies the selected port and the whole process" {
-    assert stop_scope(9000,"9000")=="Close port 9000 and quit this process?"
-    assert stop_scope(9001,"9000, 9001")=="Quit this process and close ports 9000, 9001?"
-    assert stop_scope(65535,"12345, 34567, 45678, 65535")=="Quit and close all 4 ports, including 65535?"
-}
-priv fn confirmation(c:Canvas,s:State,idx:u64,t:u64,mut hits:Vec<Hit>) needs { UI } {
-    if s.page=="leaving" {
-        let e=s.exits[s.exits.len()-1]
-        let age=if t>s.changed { t-s.changed } else { 0 }
-        run_away(c,e.icon,age,s.animate && s.prefs.sendoff)
-        let waiting=s.pending.contains(e.key) || s.error
-        center(c,if waiting {"Stopping ${e.name}…"} else {"${e.name} stopped"},159.0,17.0,0.38,c.ink)
-        center(c,if waiting {"Waiting for port ${e.port} to close"} else {"Port ${e.port} closed"},186.0,13.0,0.1,c.muted)
+@overflow(wrap)
+priv fn confirmation(mut h:Host, s:State, idx:u64, t:u64, mut hits:Vec<Hit>) needs { UI } {
+    if s.page == 4 {
+        let e = s.exits[s.exits.len() - 1]; let waiting = slot_get(s.pending, e.key).is_some() || s.error; let ps = ustr(e.port)
+        run_away(mut h, e.icon, if t > s.changed { t - s.changed } else { 0 }, s.animate && s.prefs.sendoff)
+        center(mut h, if waiting { cat3("Stopping ", e.name, "…") } else { cat2(e.name, " stopped") }, 159, 170_38, h.ink)
+        center(mut h, if waiting { cat3("Waiting for port ", ps, " to close") } else { cat3("Port ", ps, " closed") }, 186, 130_10, h.muted)
         return
     }
-    let row=s.rows[idx]
-    run_away(c,s.art.get(art_key(row)) ?? 0,0,false)
-    center(c,"Stop ${row.name}?",159.0,17.0,0.38,c.ink)
-    center(c,"${row.command}  ·  PID ${row.pid}",184.0,13.0,0.12,c.muted)
-    center(c,stop_scope(row.port,row.ports),204.0,12.5,0.06,c.muted)
-    if c.night {
-        dark_button(c,rect(41.0,239.0,129.0,33.0),9.0,s.hover==3)
-        shade(c,rect(182.0,239.0,129.0,33.0),9.0,0x885257,0x563538)
-        shade(c,rect(182.5,239.5,128.0,32.0),8.5,if s.hover==6 {0x66373b} else {0x47292d},0x302124)
+    let row = s.rows[idx]; let scope = stop_scope(row.port, row.ports); let by = 239.0
+    run_away(mut h, slot_get(s.art, art_key(row)) ?? 0, 0, false)
+    center(mut h, cat3("Stop ", row.name, "?"), 159, 170_38, h.ink)
+    center(mut h, cat3(row.command, "  ·  PID ", row.pid), 184, 130_12, h.muted)
+    center(mut h, scope, 204, 125_06, h.muted)
+    if h.night {
+        dark_button(mut h, 41, by, 129, 33, 9, s.hover == 3)
+        shade(mut h, 182.0, by, 129.0, 33.0, 9.0, 0x885257, 0x563538)
+        shade(mut h, 182.5, by + 0.5, 128.0, 32.0, 8.5, if s.hover == 6 { 0x66373b } else { 0x47292d }, 0x302124)
     } else {
-        box(c,rect(41.0,239.0,129.0,33.0),9.0,if s.hover==3 {c.rule} else {0xeef0f5})
-        box(c,rect(182.0,239.0,129.0,33.0),9.0,if s.hover==6 {0xb42a38} else {0xce3340})
+        ibox(mut h, 41, by, 129, 33, 9, if s.hover == 3 { h.rule } else { 0xeef0f5 })
+        ibox(mut h, 182, by, 129, 33, 9, if s.hover == 6 { 0xb42a38 } else { 0xce3340 })
     }
-    text(c,"Cancel",84.0,247.0,84.0,13.0,0.28,c.ink)
-    text(c,"Stop",232.0,247.0,68.0,13.0,0.32,0xffffff)
-    add(mut hits,3,"Cancel",41.0,239.0,129.0,33.0)
-    add(mut hits,6,"Stop ${row.command} · PID ${row.pid} · ${stop_scope(row.port,row.ports)}",182.0,239.0,129.0,33.0)
+    itext(mut h, "Cancel", 84, 247.0, 84, 130_28, h.ink)
+    itext(mut h, "Stop", 232, 247.0, 68, 130_32, 0xffffff)
+    iadd(mut hits, 3, "Cancel", 41, by, 129, 33)
+    let lbl = cat3("Stop ", row.command, " · PID "); spush(mut lbl, row.pid); spush(mut lbl, " · "); spush(mut lbl, scope)
+    iadd(mut hits, 6, move lbl, 182, by, 129, 33)
 }
 
+test "confirmation identifies the selected port and the whole process" {
+    assert stop_scope(9000, "9000") == "Close port 9000 and quit this process?"
+    assert stop_scope(9001, "9000, 9001") == "Quit this process and close ports 9000, 9001?"
+    assert stop_scope(65535, "12345, 34567, 45678, 65535") == "Quit and close all 4 ports, including 65535?"
+}
 test "a stop animation requires successful removal and respects reduced motion" {
     provide { UI } {
-    let s=State {}
-    let item=Farewell { key:"88/100",port:3000,name:"test",icon:4,slot:0 }
-    s.exits.push(item.clone())
-    s.pending.insert("88/100",1)
-    advance(mut s,120)
-    assert leaving(s)==0
-    s.pending=Map.new()
-    advance(mut s,200)
-    assert leaving(s)==1 && s.rows.len()==0
-    advance(mut s,1120)
-    assert leaving(s)==0 && s.exits.is_empty()
-    s.exits.push(item.clone())
-    s.animate=false
-    advance(mut s,1200)
-    assert leaving(s)==1
-    s.exits=[]
-    s.animate=true
-    s.rows.push(Server {id:"one",pid:"88",start:100,port:3000,command:"node",name:"test",
-        ports:"3000",address:"localhost:3000"})
-    s.exits.push(item.clone())
-    advance(mut s,1400)
-    assert s.exits.is_empty()
-}
+        let s = State {}; let item = Farewell { key:"88/100", port:3000, name:"test", icon:4, slot:0 }
+        s.exits.push(item.clone()); s.pending.push(Slot { key:"88/100", val:1 })
+        advance(mut s, 120); assert leaving(s) == 0
+        s.pending = []; advance(mut s, 200); assert leaving(s) == 1 && s.rows.len() == 0
+        advance(mut s, 1120); assert leaving(s) == 0 && s.exits.is_empty()
+        s.exits.push(item.clone()); s.animate = false; advance(mut s, 1200); assert leaving(s) == 1
+        s.exits = []; s.animate = true
+        s.rows.push(Server { id:"one", pid:"88", start:100, port:3000, command:"node", name:"test", ports:"3000", address:"localhost:3000" })
+        s.exits.push(item.clone()); advance(mut s, 1400); assert s.exits.is_empty()
+    }
 }

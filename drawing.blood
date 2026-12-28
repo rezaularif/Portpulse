@@ -1,149 +1,176 @@
 namespace portpulse
 
-priv struct Canvas {
-    image:u64, atlas:u64, height:f64, night:bool,
-    ink:u64, muted:u64, accent:u64, base:u64, rule:u64, footer:u64, head:u64
-}
 priv struct Hit { area:Rect, tag:u64, label:str }
 priv fn tint(night:bool, day:u64, dusk:u64) -> u64 { if night { dusk } else { day } }
-priv fn color(rgb:u64) -> u64 needs { UI } {
-    UI.color(UI.cls(c"NSColor"),UI.sel(c"colorWithSRGBRed:green:blue:alpha:"),
-        (rgb/65536).to_f64()/255.0,(rgb/256%256).to_f64()/255.0,(rgb%256).to_f64()/255.0,1.0)
-}
-priv fn canvas(h:Host,height:f64,night:bool) -> Canvas needs { UI } {
-    let image = UI.size(get(UI.cls(c"NSImage"),c"alloc"),UI.sel(c"initWithSize:"),pair(352.0,height))
-    call(image,c"lockFocus")
-    Canvas { image:image,atlas:h.atlas,height:height,night:night,
-        ink:tint(night,0x1b2745,0xf3f2f2),muted:tint(night,0x56647c,0xaaa9ae),
-        accent:tint(night,0x295faf,0xd6cced),base:tint(night,0xfffefa,0x151516),
-        rule:tint(night,0xe8e6e3,0x2c2c2e),footer:tint(night,0xf6f5f2,0x1b1b1c),
-        head:tint(night,0xd8f1ff,0x1a1a1b) }
-}
-priv fn flip(c:Canvas,r:Rect) -> Rect { rect(r.x,c.height-r.y-r.h,r.w,r.h) }
-priv fn path(c:Canvas,r:Rect,radius:f64) -> u64 needs { UI } {
-    UI.round(UI.cls(c"NSBezierPath"),UI.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"),flip(c,r),radius,radius)
-}
-priv fn box(c:Canvas,r:Rect,radius:f64,rgb:u64) needs { UI } {
-    call(color(rgb),c"setFill")
-    call(path(c,r,radius),c"fill")
-}
-priv fn attributes(size:f64,weight:f64,rgb:u64) -> u64 needs { UI } {
-    let d = get(UI.cls(c"NSMutableDictionary"),c"dictionary")
-    let f = UI.font(UI.cls(c"NSFont"),UI.sel(c"systemFontOfSize:weight:"),size,weight)
-    UI.two(d,UI.sel(c"setObject:forKey:"),f,ns("NSFont"))
-    UI.two(d,UI.sel(c"setObject:forKey:"),color(rgb),ns("NSColor"))
-    d
-}
-priv fn width_of(s:u64,d:u64) -> f64 needs { UI } {
-    UI.measure(s,UI.sel(c"sizeWithAttributes:"),d).x
-}
-priv fn label(c:Canvas,value:str,x:f64,y:f64,limit:f64,size:f64,weight:f64,rgb:u64) -> f64 needs { UI } {
-    let d = attributes(size,weight,rgb)
-    let obj = ns(value)
-    let w = width_of(obj,d)
-    if w > limit {
-        let len = get(obj,c"length")
-        let lo:u64 = 0
-        let hi = len
-        while lo+1 < hi {
-            let mid = (lo+hi)/2
-            let sub = arg(obj,c"substringToIndex:",mid)
-            if width_of(sub,d)+size <= limit { lo=mid } else { hi=mid }
-        }
-        obj = arg(arg(obj,c"substringToIndex:",lo),c"stringByAppendingString:",ns("…"))
-        w = width_of(obj,d)
-    }
-    let height = UI.measure(obj,UI.sel(c"sizeWithAttributes:"),d).y
-    UI.text(obj,UI.sel(c"drawAtPoint:withAttributes:"),pair(x,c.height-y-height),d)
-    w
-}
-priv fn text(c:Canvas,s:str,x:f64,y:f64,w:f64,size:f64,weight:f64,rgb:u64) needs { UI } {
-    let _ = label(c,s,x,y,w,size,weight,rgb)
-}
-priv fn sprite(c:Canvas,x:f64,y:f64,w:f64,h:f64,r:Rect) needs { UI } {
-    UI.paint(c.atlas,UI.sel(c"drawInRect:fromRect:operation:fraction:"),flip(c,r),rect(x,628.0-y-h,w,h),2,1.0)
-}
-priv fn symbol(c:Canvas,index:u64,x:f64,y:f64,size:f64) needs { UI } {
-    sprite(c,4.0+index.to_f64()*32.0,if c.night { 468.0 } else { 436.0 },24.0,24.0,rect(x,y,size,size))
-}
-priv fn mascot(c:Canvas,id:u64,step:u64,x:f64,y:f64) needs { UI } {
-    let top = if id < 4 { id*44 } else { 496+(id-4)*44 }
-    sprite(c,(step%16*48+4).to_f64(),(top+2).to_f64(),40.0,40.0,rect(x,y,40.0,40.0))
-}
-priv fn add(mut hits:Vec<Hit>,tag:u64,label:str,x:f64,y:f64,w:f64,h:f64) {
-    hits.push(Hit {tag:tag,label:label.clone(),area:rect(x,y,w,h)})
-}
-priv fn sync_buttons(h:Host,hits:Vec<Hit>,height:f64) needs { UI } {
-    let subs = get(h.surface,c"subviews")
-    let n = get(subs,c"count")
-    for j in 0..n { call(arg(subs,c"objectAtIndex:",n-1-j),c"removeFromSuperview") }
-    for hit in hits {
-        let control = get(UI.cls(c"PPButton"),c"new")
-        let r=hit.area
-        UI.frame(control,UI.sel(c"setFrame:"),rect(r.x,height-r.y-r.h,r.w,r.h))
-        set(control,c"setTitle:",ns(""))
-        set(control,c"setBordered:",0)
-        set(control,c"setTransparent:",1)
-        set(control,c"setToolTip:",ns(hit.label))
-        set(control,c"setAccessibilityElement:",1)
-        set(control,c"setAccessibilityRole:",ns("AXButton"))
-        set(control,c"setAccessibilityLabel:",ns(hit.label))
-        set(control,c"setTarget:",h.target)
-        set(control,c"setTag:",hit.tag)
-        set(control,c"setAction:",UI.sel(c"ppAction:"))
-        set(h.surface,c"addSubview:",control)
-        call(control,c"release")
-    }
-    set(h.surface,c"setAccessibilityChildren:",get(h.surface,c"subviews"))
-}
-priv fn position(h:Host,height:f64) -> f64 needs { UI } {
-    let anchor = get(h.button,c"window")
-    let bar = UI.rect(anchor,UI.sel(c"frame"))
-    let screen = get(anchor,c"screen")
-    let safe = UI.rect(if screen==0 { get(UI.cls(c"NSScreen"),c"mainScreen") } else { screen },UI.sel(c"visibleFrame"))
-    let cx=bar.x+bar.w*0.5
-    let x=std.num.clamp(cx-176.0,safe.x+6.0,safe.x+safe.w-358.0)
-    let top=std.num.min(bar.y,safe.y+safe.h)
-    UI.place(h.panel,UI.sel(c"setFrame:display:"),rect(x,top-height-2.0,352.0,height),true)
-    std.num.clamp(cx-x,24.0,328.0)
-}
+priv fn fmin(a:f64, b:f64) -> f64 { if a < b { a } else { b } }
+priv fn fmax(a:f64, b:f64) -> f64 { if a > b { a } else { b } }
+priv fn fclamp(x:f64, lo:f64, hi:f64) -> f64 { fmin(fmax(x, lo), hi) }
+priv fn umin(a:u64, b:u64) -> u64 { if a < b { a } else { b } }
 
-// Use AppKit gradients inside the original paths so appearance never changes
-// the size or position of a control. The event pool owns the gradients.
-priv fn ramp(start:u64,end:u64) -> u64 needs { UI } {
-    let grad=UI.init_gradient(get(UI.cls(c"NSGradient"),c"alloc"),
-        UI.sel(c"initWithStartingColor:endingColor:"),color(start),color(end))
-    get(grad,c"autorelease")
+@inline(never) priv fn cache_get(h:Host, a:u64, b:u64) -> u64 {
+    for slot in h.cache { if slot.a == a && slot.b == b { return slot.obj } }
+    0
 }
-priv fn shade(c:Canvas,r:Rect,radius:f64,top:u64,bottom:u64) needs { UI } {
-    UI.gradient(ramp(top,bottom),UI.sel(c"drawInBezierPath:angle:"),path(c,r,radius),270.0)
+@inline(never) priv fn color_for(mut h:Host, rgb:u64) -> u64 needs { UI } {
+    let hit = cache_get(h, 1, rgb); if hit != 0 { return hit }
+    let col = get(UI.color(UI.cls(c"NSColor"), UI.sel(c"colorWithSRGBRed:green:blue:alpha:"),
+        (rgb / 65536).to_f64() / 255.0, (rgb / 256 % 256).to_f64() / 255.0, (rgb % 256).to_f64() / 255.0, 1.0), c"retain")
+    h.cache.push(PairSlot { a:1, b:rgb, obj:col }); col
 }
-priv fn dark_button(c:Canvas,r:Rect,radius:f64,hover:bool) needs { UI } {
-    let rim=if hover {0x6a686f} else {0x515154}
-    shade(c,r,radius,rim,0x353537)
-    let inner=rect(r.x+0.5,r.y+0.5,r.w-1.0,r.h-1.0)
-    shade(c,inner,radius-0.5,if hover {0x363538} else {0x272729},if hover {0x29282c} else {0x202021})
+@inline(never) priv fn set_attrs(mut h:Host, sw:u64, rgb:u64) -> u64 needs { UI } {
+    let f = cache_get(h, 2, sw)
+    if f == 0 {
+        f = get(UI.ff(UI.cls(c"NSFont"), UI.sel(c"systemFontOfSize:weight:"), (sw / 100).to_f64() / 10.0, (sw % 100).to_f64() / 100.0), c"retain")
+        h.cache.push(PairSlot { a:2, b:sw, obj:f })
+    }
+    let col = color_for(mut h, rgb); let s = UI.sel(c"setObject:forKey:")
+    let _ = UI.two(h.attrs, s, f, h.k_font); let _ = UI.two(h.attrs, s, col, h.k_color); h.attrs
 }
-// A narrow pool of violet light just above the hairline. Scale the drawing
-// context locally so the falloff stays soft without tinting the whole panel.
-priv fn night_light(c:Canvas) needs { UI } {
-    let ctx=UI.cls(c"NSGraphicsContext")
-    call(ctx,c"saveGraphicsState")
-    call(path(c,rect(0.0,10.0,352.0,51.5),0.0),c"addClip")
-    let transform=get(UI.cls(c"NSAffineTransform"),c"transform")
-    UI.axis(transform,UI.sel(c"translateXBy:yBy:"),164.0,c.height-62.0)
-    UI.axis(transform,UI.sel(c"scaleXBy:yBy:"),1.0,0.22)
-    call(transform,c"concat")
-    let origin=pair(0.0,0.0)
-    UI.radial(ramp(0x392d47,0x1a1a1b),UI.sel(c"drawFromCenter:radius:toCenter:radius:options:"),
-        origin,0.0,origin,125.0,0)
-    call(ctx,c"restoreGraphicsState")
+priv fn begin_canvas(mut h:Host, height:f64, night:bool) needs { UI } {
+    let img = UI.size(cget(c"NSImage", c"alloc"), UI.sel(c"initWithSize:"), pair(352.0, height))
+    call(img, c"lockFocus")
+    h.image = img; h.cg = get(cget(c"NSGraphicsContext", c"currentContext"), c"CGContext")
+    h.height = height; h.night = night; h.marquee = false
+    h.ink = tint(night, 0x1b2745, 0xf3f2f2); h.muted = tint(night, 0x56647c, 0xaaa9ae)
+    h.accent = tint(night, 0x295faf, 0xd6cced); h.base = tint(night, 0xfffefa, 0x151516)
+    h.rule = tint(night, 0xe8e6e3, 0x2c2c2e); h.footer = tint(night, 0xf6f5f2, 0x1b1b1c)
+    h.head = tint(night, 0xd8f1ff, 0x1a1a1b)
 }
-priv fn night_line(c:Canvas) needs { UI } {
-    box(c,rect(0.0,61.5,352.0,0.5),0.0,0x343436)
-    let sel=UI.sel(c"drawInBezierPath:angle:")
-    UI.gradient(ramp(0x343436,0x8365be),sel,path(c,rect(38.0,61.5,78.0,0.5),0.0),0.0)
-    UI.gradient(ramp(0x8365be,0xffd9d0),sel,path(c,rect(116.0,61.5,48.0,0.5),0.0),0.0)
-    UI.gradient(ramp(0xffd9d0,0x87649c),sel,path(c,rect(164.0,61.5,50.0,0.5),0.0),0.0)
-    UI.gradient(ramp(0x87649c,0x343436),sel,path(c,rect(214.0,61.5,78.0,0.5),0.0),0.0)
+priv fn end_canvas(mut h:Host) needs { UI } {
+    call(h.image, c"unlockFocus"); set(h.surface, c"setImage:", h.image); rel(mut h.image)
+}
+priv fn flip(h:Host, x:f64, y:f64, w:f64, ht:f64) -> Rect { rect(x, h.height - y - ht, w, ht) }
+@inline(never) priv fn path(h:Host, x:f64, y:f64, w:f64, ht:f64, r:f64) -> u64 needs { UI } {
+    UI.round(UI.cls(c"NSBezierPath"), UI.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), flip(h, x, y, w, ht), r, r)
+}
+priv fn cg_rgb(cg:u64, rgb:u64) needs { UI } {
+    UI.cg_rgb_fill(cg, (rgb / 65536).to_f64() / 255.0, (rgb / 256 % 256).to_f64() / 255.0, (rgb % 256).to_f64() / 255.0, 1.0)
+}
+@inline(never) priv fn box(mut h:Host, x:f64, y:f64, w:f64, ht:f64, r:f64, rgb:u64) needs { UI } {
+    if r == 0.0 { cg_rgb(h.cg, rgb); UI.cg_fill_rect(h.cg, flip(h, x, y, w, ht)); return }
+    call(color_for(mut h, rgb), c"setFill"); call(path(h, x, y, w, ht, r), c"fill")
+}
+@inline(never) priv fn ibox(mut h:Host, x:u64, y:f64, w:u64, ht:u64, r:u64, rgb:u64) needs { UI } {
+    box(mut h, x.to_f64(), y, w.to_f64(), ht.to_f64(), r.to_f64(), rgb)
+}
+priv fn caret(h:Host, tip:f64) needs { UI } {
+    cg_rgb(h.cg, h.head); UI.cg_begin(h.cg); UI.cg_move(h.cg, tip, h.height)
+    UI.cg_line(h.cg, tip - 10.0, h.height - 10.0); UI.cg_line(h.cg, tip + 10.0, h.height - 10.0)
+    UI.cg_close(h.cg); UI.cg_fill_path(h.cg)
+}
+@overflow(wrap)
+priv fn marquee_shift(over:f64, age:u64) -> f64 {
+    let raw = (over * 22.0).to_u64(); let go = if raw > 400 { raw } else { 400 }; let back = go / 2
+    let cycle = 1100 + go + back; let p = age % cycle
+    if p < 300 { 0.0 }
+    else if p < 300 + go { over * (p - 300).to_f64() / go.to_f64() }
+    else if p < 1100 + go { over }
+    else { over * (cycle - p).to_f64() / back.to_f64() }
+}
+@inline(never) @overflow(wrap)
+priv fn label(mut h:Host, value:str, x:f64, y:f64, limit:f64, sw:u64, rgb:u64, scroll:u64) -> f64 needs { UI } {
+    let d = set_attrs(mut h, sw, rgb); let obj = ns(value); let sz = measure_str(obj, d)
+    if sz.x > limit {
+        if scroll > 1 {
+            h.marquee = true
+            let shift = marquee_shift(sz.x - limit + 2.0, scroll - 2)
+            UI.cg_save(h.cg); UI.cg_clip_rect(h.cg, flip(h, x, y - 2.0, limit, sz.y + 4.0))
+            draw_str(obj, pair(x - shift, h.height - y - sz.y), d); UI.cg_restore(h.cg)
+            return limit
+        }
+        let ell = ns("…"); let ew = measure_str(ell, d).x; let lo:u64 = 0; let hi = get(obj, c"length")
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            if measure_str(arg(obj, c"substringToIndex:", mid), d).x + ew <= limit { lo = mid } else { hi = mid }
+        }
+        obj = arg(arg(obj, c"substringToIndex:", lo), c"stringByAppendingString:", ell); sz = measure_str(obj, d)
+        if scroll == 1 { sz.x = limit }
+    }
+    draw_str(obj, pair(x, h.height - y - sz.y), d); sz.x
+}
+@inline(never) priv fn itext(mut h:Host, s:str, x:u64, y:f64, w:u64, sw:u64, rgb:u64) needs { UI } {
+    let _ = label(mut h, s, x.to_f64(), y, w.to_f64(), sw, rgb, 0)
+}
+@inline(never) priv fn dtext(mut h:Host, s:str, x:u64, y:f64, w:u64, sw:u64, rgb:u64) needs { UI } {
+    let _ = label(mut h, s, x.to_f64() + h.dx, y, w.to_f64(), sw, rgb, 0)
+}
+@inline(never) priv fn sprite(h:Host, sx:f64, sy:f64, sw:f64, sh:f64, x:f64, y:f64, w:f64, ht:f64) needs { UI } {
+    let sub = UI.cg_crop(h.atlas, rect(sx * 2.0, sy * 2.0, sw * 2.0, sh * 2.0))
+    if sub != 0 { UI.cg_draw_image(h.cg, flip(h, x, y, w, ht), sub); UI.cg_img_release(sub) }
+}
+@inline(never) priv fn symbol(h:Host, index:u64, x:f64, y:f64, size:u64) needs { UI } {
+    let s = size.to_f64()
+    sprite(h, 4.0 + index.to_f64() * 32.0, if h.night { 468.0 } else { 436.0 }, 24.0, 24.0, x, y, s, s)
+}
+@inline(never) @overflow(wrap) priv fn mascot(h:Host, id:u64, step:u64, x:f64, y:f64) needs { UI } {
+    let top = if id < 4 { id * 44 } else { 496 + (id - 4) * 44 }
+    sprite(h, (step % 16 * 48 + 4).to_f64(), (top + 2).to_f64(), 40.0, 40.0, x, y, 40.0, 40.0)
+}
+@inline(never) priv fn add(mut hits:Vec<Hit>, tag:u64, move label:str, x:f64, y:f64, w:f64, h:f64) {
+    hits.push(Hit { tag:tag, label:move label, area:rect(x, y, w, h) })
+}
+@inline(never) priv fn iadd(mut hits:Vec<Hit>, tag:u64, move label:str, x:u64, y:f64, w:u64, h:u64) {
+    add(mut hits, tag, move label, x.to_f64(), y, w.to_f64(), h.to_f64())
+}
+@overflow(wrap) priv fn sync_buttons(mut h:Host, hits:Vec<Hit>, height:f64) needs { UI } {
+    let ex = h.buttons.len(); let want = hits.len()
+    let sf = UI.sel(c"setFrame:"); let sa = UI.sel(c"ppAction:"); let empty = ns(""); let role = ns("AXButton")
+    if ex > want {
+        for j in want..ex { call(h.buttons[j], c"removeFromSuperview") }
+        h.buttons.truncate(want)
+    } else {
+        for _ in ex..want {
+            let ctl = get(h.btn_cls, c"new")
+            set(ctl, c"setTitle:", empty); set(ctl, c"setBordered:", 0); set(ctl, c"setTransparent:", 1)
+            set(ctl, c"setAccessibilityElement:", 1); set(ctl, c"setAccessibilityRole:", role)
+            set(ctl, c"setTarget:", h.target); set(ctl, c"setAction:", sa)
+            set(h.surface, c"addSubview:", ctl); call(ctl, c"release"); h.buttons.push(ctl)
+        }
+    }
+    for i in 0..want {
+        let ctl = h.buttons[i]; let hit = hits[i]; let r = hit.area; let lbl = ns(hit.label)
+        UI.frame(ctl, sf, rect(r.x, height - r.y - r.h, r.w, r.h))
+        set(ctl, c"setToolTip:", lbl); set(ctl, c"setAccessibilityLabel:", lbl); set(ctl, c"setTag:", hit.tag)
+    }
+    set(h.surface, c"setAccessibilityChildren:", get(h.surface, c"subviews"))
+}
+priv fn position(h:Host, height:f64) -> f64 needs { UI } {
+    let anchor = get(h.button, c"window"); let bar = UI.rect(anchor, UI.sel(c"frame")); let scr = get(anchor, c"screen")
+    let safe = UI.rect(if scr == 0 { cget(c"NSScreen", c"mainScreen") } else { scr }, UI.sel(c"visibleFrame"))
+    let cx = bar.x + bar.w * 0.5; let x = fclamp(cx - 176.0, safe.x + 6.0, safe.x + safe.w - 358.0)
+    UI.place(h.panel, UI.sel(c"setFrame:display:"), rect(x, fmin(bar.y, safe.y + safe.h) - height - 2.0, 352.0, height), true)
+    fclamp(cx - x, 24.0, 328.0)
+}
+@inline(never) priv fn ramp(mut h:Host, start:u64, end:u64) -> u64 needs { UI } {
+    let hit = cache_get(h, start + 16777216, end); if hit != 0 { return hit }
+    let g = UI.two(cget(c"NSGradient", c"alloc"), UI.sel(c"initWithStartingColor:endingColor:"), color_for(mut h, start), color_for(mut h, end))
+    h.cache.push(PairSlot { a:start + 16777216, b:end, obj:g }); g
+}
+@inline(never) priv fn draw_grad(mut h:Host, p:u64, top:u64, bot:u64, angle:f64) needs { UI } {
+    UI.gradient(ramp(mut h, top, bot), UI.sel(c"drawInBezierPath:angle:"), p, angle)
+}
+@inline(never) priv fn shade(mut h:Host, x:f64, y:f64, w:f64, ht:f64, r:f64, top:u64, bot:u64) needs { UI } {
+    draw_grad(mut h, path(h, x, y, w, ht, r), top, bot, 270.0)
+}
+@inline(never) priv fn dark_button(mut h:Host, x:u64, y:f64, w:u64, ht:u64, r:u64, hover:bool) needs { UI } {
+    let xf = x.to_f64(); let wf = w.to_f64(); let hf = ht.to_f64(); let rf = r.to_f64()
+    shade(mut h, xf, y, wf, hf, rf, if hover { 0x6a686f } else { 0x515154 }, 0x353537)
+    shade(mut h, xf + 0.5, y + 0.5, wf - 1.0, hf - 1.0, rf - 0.5,
+        if hover { 0x363538 } else { 0x272729 }, if hover { 0x29282c } else { 0x202021 })
+}
+priv fn night_light(mut h:Host) needs { UI } {
+    UI.cg_save(h.cg); UI.cg_clip_rect(h.cg, flip(h, 0.0, 10.0, 352.0, 51.5))
+    let tr = cget(c"NSAffineTransform", c"transform")
+    let _ = UI.ff(tr, UI.sel(c"translateXBy:yBy:"), 164.0, h.height - 62.0)
+    let _ = UI.ff(tr, UI.sel(c"scaleXBy:yBy:"), 1.0, 0.22); call(tr, c"concat")
+    UI.radial(ramp(mut h, 0x392d47, 0x1a1a1b), UI.sel(c"drawFromCenter:radius:toCenter:radius:options:"), pair(0.0, 0.0), 0.0, pair(0.0, 0.0), 125.0, 0)
+    UI.cg_restore(h.cg)
+}
+@inline(never) priv fn hgrad(mut h:Host, x:u64, w:u64, a:u64, b:u64) needs { UI } {
+    draw_grad(mut h, path(h, x.to_f64(), 61.5, w.to_f64(), 0.5, 0.0), a, b, 0.0)
+}
+priv fn night_line(mut h:Host) needs { UI } {
+    box(mut h, 0.0, 61.5, 352.0, 0.5, 0.0, 0x343436)
+    hgrad(mut h, 38, 78, 0x343436, 0x8365be); hgrad(mut h, 116, 48, 0x8365be, 0xffd9d0)
+    hgrad(mut h, 164, 50, 0xffd9d0, 0x87649c); hgrad(mut h, 214, 78, 0x87649c, 0x343436)
 }

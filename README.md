@@ -19,7 +19,9 @@
 
 ## Quick start
 
-You'll need Apple silicon, Sequoia 15 or later, Xcode Command Line Tools, and [Blood 0.0.25](https://blood-lang.org/).
+Download **[PortPulse.dmg](https://github.com/rezaularif/Portpulse/releases/latest/download/PortPulse.dmg)** (~105 KB, Apple silicon, macOS Sequoia 15+) from [Releases](https://github.com/rezaularif/Portpulse/releases/latest) and drag **PortPulse.app** to **Applications**. Because release builds are ad hoc signed, run `xattr -cr /Applications/PortPulse.app` (or right-click → **Open**) on first launch.
+
+Or build from source with Xcode Command Line Tools and [Blood 0.0.25](https://blood-lang.org/):
 
 ```sh
 git clone https://github.com/rezaularif/Portpulse.git
@@ -29,7 +31,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 open build/PortPulse.app
 ```
 
-Look for the **pixel whale** in the menu bar. PortPulse scans when you open the menu and pauses when you close it. Quitting PortPulse leaves your servers running.
+`./build.sh` outputs both `build/PortPulse.app` and `build/PortPulse.dmg`. Look for the **pixel whale** in the menu bar. PortPulse scans when you open the menu and pauses when you close it. Quitting PortPulse leaves your servers running.
 
 ## Find a server
 
@@ -49,7 +51,7 @@ Look for the **pixel whale** in the menu bar. PortPulse scans when you open the 
 > [!IMPORTANT]
 > Confirming **Stop** asks the **entire process** to quit, including any other ports it owns. PortPulse rechecks the listener and process identity before sending `SIGTERM`. It never forces a shutdown. If the process keeps listening, you'll see a notice.
 
-The name can come from a package, script, or project folder. If a name looks unfamiliar, check **Details** before stopping it. **Up** measures the age of the process, which may have started before it opened the port.
+The name can come from a package, script, or project folder. Hover over any truncated server name to smoothly scroll the full name into view. If a name looks unfamiliar, check **Details** before stopping it. **Up** measures the age of the process, which may have started before it opened the port.
 
 ## Meet the mascots
 
@@ -105,7 +107,7 @@ blood lint
 blood test --release
 ```
 
-The [build script](build.sh) packages the artwork and applies an ad hoc signature for local use. To sign with a Developer ID Application identity from your keychain, replace the example identity below.
+The [build script](build.sh) compiles PortPulse with `--opt=z --lto=full`, strips local symbols, packages `build/PortPulse.app` and `build/PortPulse.dmg`, and applies an ad hoc signature for local use. To sign with a Developer ID Application identity from your keychain, replace the example identity below.
 
 ```sh
 SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh

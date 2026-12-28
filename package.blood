@@ -4,13 +4,19 @@ Package {
  entry: "portpulse.main"
  ffi: Ffi {
     symbols: [
-        "arc4random_uniform", "class_addMethod", "clock_gettime_nsec_np", "getpid",
-        "getuid", "inet_ntop", "kill", "objc_allocateClassPair",
-        "objc_getClass", "objc_msgSend", "objc_registerClassPair", "pp_click",
-        "pp_first", "pp_key", "pp_resign", "proc_listpids",
-        "proc_pidfdinfo", "proc_pidinfo", "proc_pidpath", "sel_registerName",
-        "sysctl"
+        "CGContextAddLineToPoint", "CGContextBeginPath", "CGContextClipToRect",
+        "CGContextClosePath", "CGContextDrawImage", "CGContextFillPath",
+        "CGContextFillRect", "CGContextMoveToPoint", "CGContextRestoreGState",
+        "CGContextSaveGState", "CGContextSetAlpha", "CGContextSetRGBFillColor",
+        "CGImageCreateWithImageInRect", "CGImageRelease", "CGImageRetain",
+        "arc4random_uniform",
+        "class_addMethod", "clock_gettime_nsec_np", "getpid", "getuid",
+        "inet_ntop", "kill", "localtime_r", "malloc_zone_pressure_relief",
+        "objc_allocateClassPair", "objc_getClass", "objc_msgSend",
+        "objc_registerClassPair", "pp_click", "pp_first", "pp_key",
+        "pp_resign", "proc_listpids", "proc_pidfdinfo", "proc_pidinfo",
+        "proc_pidpath", "sel_registerName", "strftime", "sysctl"
     ]
-    macos: Link { frameworks: ["Cocoa"] }
+    macos: Link { frameworks: ["AppKit", "CoreGraphics"] }
  }
 }

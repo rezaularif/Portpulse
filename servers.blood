@@ -1,263 +1,289 @@
 namespace portpulse
 
-@derive(std.Json, Copy)
-priv struct Settings {
-    all: bool = false
-    sendoff: bool = true
-    motion: bool = true
-    interval: u64 = 1
-    theme: u64 = 0
-}
-
-@derive(std.Json)
-priv struct Origin {
-    executable: str = ""
-    parent: str = ""
-    ancestor: str = ""
-    script: str = ""
-}
-
-@derive(std.Json)
+@derive(Copy) priv struct Settings { all:bool = false, sendoff:bool = true, motion:bool = true, interval:u64 = 1, theme:u64 = 0 }
+priv struct Origin { executable:str = "", parent:str = "", ancestor:str = "", script:str = "" }
 priv struct Server {
-    origin: Origin = Origin {}
-    folder: str = ""
-    binding: str = ""
-    id: str
-    name: str
-    pid: str
-    command: str
-    ports: str
-    address: str
-    start: u64
-    port: u64
+    origin:Origin = Origin {}, folder:str = "", binding:str = "",
+    id:str, name:str, pid:str, command:str, ports:str, address:str, start:u64, port:u64
 }
+priv struct Endpoint { port:u64, binding:str, host:str }
+priv struct Listener { pid:u64 = 0, command:str = "", user_ok:bool = false, eps:Vec<Endpoint> = [] }
+priv struct Slot { key:str, val:u64 }
 
-priv struct Listener {
-    pid: u64 = 0
-    command: str = ""
-    user_ok: bool = false
-    ports: Vec<u64> = []
-    bindings: Map<u64, str> = Map.new()
-    hosts: Map<u64, str> = Map.new()
-}
-
-priv fn number(s: str) -> u64 {
-    std.num.parse_u64(s) ?? 0
-}
-
-priv fn developer(command: str, folder: str) -> bool {
-    let runtime = std.text.ascii_lower_str(command)
-    let common: Vec<str> = ["node","nodejs","bun","deno","ruby","java","php","rails","go",
-        "uvicorn","gunicorn","puma","cargo","vite","hugo","dotnet","elixir","beam.smp",
-        "postgres","mysqld","redis-server","mongod","nginx","caddy","httpd","flask",
-        "ollama","tsx","mix","dart","llama","python"]
-    common.contains(runtime) || runtime.starts_with("python3") || runtime.starts_with("next-server") ||
-        (!folder.is_empty() && std.text.ascii_lower_str(folder) == runtime)
-}
-
-priv fn add_socket(mut p: Listener, value: str) {
-    let parts = value.split(":")
-    if parts.len() < 2 { return }
-    let tail = parts[parts.len()-1]
-    let port = number(tail)
-    if port == 0 || port > 65535 { return }
-    let host = value[..value.len()-tail.len()-1]
-    // DNS resolution of localhost can select a different listener on the
-    // same port. Use a literal address, preserving the binding's family.
-    let endpoint = if host == "0.0.0.0" || host == "*" { "127.0.0.1" }
-        else if host == "[::]" { "[::1]" } else { host.clone() }
-    let local = endpoint == "127.0.0.1" || endpoint == "[::1]"
-    if !p.ports.contains(port) { p.ports.push(port) }
-    let previous = p.bindings.get(port) ?? ""
-    if previous.is_empty() {
-        p.bindings.insert(port, value.clone())
-    } else if !previous.split(", ").contains(value) {
-        p.bindings.insert(port, "$previous, $value")
-    }
-    if local || !p.hosts.contains(port) {
-        p.hosts.insert(port,endpoint)
-    }
-}
-
-priv fn service_name(command: str, script: str, dir: str, dev: bool) -> str {
-    if !script.is_empty() {
-        let path = script.split("/")
-        let package: str = ""
-        for i in 0..path.len() {
-            if path[i] == "node_modules" && i+1 < path.len() {
-                let j = if path[i+1].starts_with("@") { i+2 } else { i+1 }
-                if j < path.len() && !path[j].starts_with(".") { package = path[j].clone() }
-            }
+@inline(never) @overflow(wrap)
+priv fn utf8_str(b:[u8], start:u64, end:u64) -> str {
+    let out = ""; let i = start
+    while i < end {
+        let c0 = b[i].to_u32()
+        let extra:u64 = if c0 < 128 { 0 } else if c0 >= 194 && c0 <= 223 { 1 }
+            else if c0 >= 224 && c0 <= 239 { 2 } else if c0 >= 240 && c0 <= 244 { 3 } else { return "" }
+        if i + extra >= end { return "" }
+        let cp = match extra { 0 => c0, 1 => c0 - 192, 2 => c0 - 224, _ => c0 - 240 }
+        for k in 1..(extra + 1) {
+            let cx = b[i + k].to_u32(); if cx / 64 != 2 { return "" }
+            cp = cp * 64 + cx - 128
         }
-        if !package.is_empty() { return package }
-        return path[path.len()-1].clone()
+        let min_cp:u32 = match extra { 0 => 0, 1 => 128, 2 => 2048, _ => 65536 }
+        if cp < min_cp || cp > 1114111 || (cp >= 55296 && cp <= 57343) { return "" }
+        spush(mut out, std.text.from_scalar(cp)); i += extra + 1
     }
-    let parts = dir.split("/")
-    let leaf = if parts.is_empty() { "" } else { parts[parts.len()-1].clone() }
-    if dev && leaf.len() > 1 && leaf != "bin" && leaf != "MacOS" && leaf != "tmp" &&
-        !dir.contains("/Library/") && !dir.ends_with("/Users/$leaf") { return leaf }
+    move out
+}
+@inline(never) @overflow(wrap)
+priv fn number(s:str) -> u64 {
+    let b:[u8] = s
+    if b.is_empty() || b.len() > 19 { return 0 }
+    let acc:u64 = 0
+    for i in 0..b.len() {
+        if b[i] < '0' || b[i] > '9' { return 0 }
+        acc = acc * 10 + (b[i] - '0').to_u64()
+    }
+    acc
+}
+@inline(never) @overflow(wrap)
+priv fn push_u(mut s:str, n:u64) {
+    if n >= 10 { push_u(mut s, n / 10) }
+    spush(mut s, std.text.from_scalar((48 + n % 10).to_u32()))
+}
+@inline(never) priv fn ustr(n:u64) -> str { let s = ""; push_u(mut s, n); move s }
+@inline(never) priv fn spush(mut dst:str, part:str) { dst.push(part) }
+@inline(never) priv fn cat2(a:str, b:str) -> str { let s = a.clone(); spush(mut s, b); move s }
+@inline(never) priv fn cat3(a:str, b:str, c:str) -> str { let s = a.clone(); spush(mut s, b); spush(mut s, c); move s }
+@inline(never) priv fn push_sep(mut dst:str, part:str) { spush(mut dst, part); spush(mut dst, "\x1f") }
+
+@overflow(wrap) priv fn lower_byte(c:u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+@inline(never) @overflow(wrap)
+priv fn eq_icase(a:str, b:str) -> bool {
+    let ab:[u8] = a; let bb:[u8] = b
+    if ab.len() != bb.len() { return false }
+    for i in 0..ab.len() { if lower_byte(ab[i]) != lower_byte(bb[i]) { return false } }
+    true
+}
+@inline(never) @overflow(wrap)
+priv fn find_sub(s:str, sub:str) -> u64 {
+    let a:[u8] = s; let b:[u8] = sub
+    if b.is_empty() { return 0 }
+    if b.len() > a.len() { return a.len() }
+    for i in 0..(a.len() - b.len() + 1) {
+        let ok = for j in 0..b.len() { if a[i + j] != b[j] { break false } } else { true }
+        if ok { return i }
+    }
+    a.len()
+}
+priv fn has_sub(s:str, sub:str) -> bool { find_sub(s, sub) < s.len() }
+@inline(never) @overflow(wrap) priv fn slot_get(slots:Vec<Slot>, key:str) -> Option<u64> {
+    for slot in slots { if slot.key == key { return .Some(slot.val) } }
+    .None
+}
+
+priv fn bstr(v:bool) -> str { if v { "true" } else { "false" } }
+priv fn encode_settings(p:Settings) -> str {
+    let s = cat3("{\"all\":", bstr(p.all), ",\"sendoff\":")
+    spush(mut s, bstr(p.sendoff)); spush(mut s, ",\"motion\":"); spush(mut s, bstr(p.motion))
+    spush(mut s, ",\"interval\":"); push_u(mut s, p.interval); spush(mut s, ",\"theme\":")
+    push_u(mut s, p.theme); spush(mut s, "}"); move s
+}
+@inline(never) @overflow(wrap)
+priv fn json_val(raw:str, key:str) -> str {
+    let b:[u8] = raw; let pos = find_sub(raw, key)
+    if pos >= b.len() { return "" }
+    let i = pos + key.len()
+    while i < b.len() && b[i] <= ' ' { i += 1 }
+    if i >= b.len() || b[i] != ':' { return "" }
+    i += 1
+    while i < b.len() && b[i] <= ' ' { i += 1 }
+    let e = i
+    while e < b.len() && b[e] > ' ' && b[e] != ',' && b[e] != '}' { e += 1 }
+    raw[i..e].clone()
+}
+priv fn json_bool(raw:str, key:str, def:bool) -> bool {
+    let v = json_val(raw, key)
+    if v == "true" { true } else if v == "false" { false } else { def }
+}
+priv fn decode_settings(raw:str) -> Settings {
+    let p = Settings {}
+    if !has_sub(raw, "{") { return p }
+    p.all = json_bool(raw, "\"all\"", p.all)
+    p.sendoff = json_bool(raw, "\"sendoff\"", p.sendoff)
+    p.motion = json_bool(raw, "\"motion\"", p.motion)
+    let n = number(json_val(raw, "\"interval\"")); if n > 0 { p.interval = n }
+    let t = json_val(raw, "\"theme\""); if t == "0" { p.theme = 0 } else if number(t) > 0 { p.theme = number(t) }
+    p
+}
+
+@inline(never) @overflow(wrap)
+priv fn known_developer(cmd:str) -> bool {
+    let b:[u8] = cmd; let r = ""
+    for i in 0..b.len() {
+        if b[i] >= 128 || b[i] == '|' { return false }
+        spush(mut r, std.text.from_scalar(lower_byte(b[i]).to_u32()))
+    }
+    has_sub("|node|nodejs|bun|deno|ruby|java|php|rails|go|uvicorn|gunicorn|puma|cargo|vite|hugo|dotnet|elixir|beam.smp|postgres|mysqld|redis-server|mongod|nginx|caddy|httpd|flask|ollama|tsx|mix|dart|llama|python|", cat3("|", r, "|")) ||
+        find_sub(r, "python3") == 0 || find_sub(r, "next-server") == 0
+}
+@overflow(wrap)
+priv fn add_endpoint(mut p:Listener, host:str, port:u64, binding:str) {
+    if port == 0 || port > 65535 { return }
+    let ep = if host == "0.0.0.0" || host == "*" { "127.0.0.1" }
+        else if host == "[::]" { "[::1]" } else { host.clone() }
+    let local = ep == "127.0.0.1" || ep == "[::1]"
+    for i in 0..p.eps.len() {
+        if p.eps[i].port == port {
+            if !has_sub(cat3(", ", p.eps[i].binding, ", "), cat3(", ", binding, ", ")) {
+                p.eps[i].binding = cat3(p.eps[i].binding, ", ", binding)
+            }
+            if local { p.eps[i].host = move ep }
+            return
+        }
+    }
+    p.eps.push(Endpoint { port:port, binding:binding.clone(), host:move ep })
+}
+@overflow(wrap) priv fn add_socket(mut p:Listener, value:str) {
+    let b:[u8] = value; let c = b.len()
+    while c > 0 { c -= 1; if b[c] == ':' { break } }
+    if c == 0 || c + 1 >= b.len() || b[c] != ':' { return }
+    let port = number(value[c + 1..])
+    if port > 0 && port <= 65535 { add_endpoint(mut p, value[..c].clone(), port, value) }
+}
+@inline(never) @overflow(wrap) priv fn path_leaf(dir:str) -> str {
+    let b:[u8] = dir; let i = b.len()
+    while i > 0 { i -= 1; if b[i] == '/' { return dir[i + 1..].clone() } }
+    dir.clone()
+}
+@overflow(wrap)
+priv fn service_name(command:str, script:str, dir:str, dev:bool) -> str {
+    if !script.is_empty() {
+        let rest = script.clone(); let pkg:str = ""
+        loop {
+            let pos = find_sub(rest, "/node_modules/")
+            if pos >= rest.len() { break }
+            rest = rest[pos + 14..].clone()
+            let b:[u8] = rest; let p:u64 = 0; let e:u64 = 0
+            while e < b.len() && b[e] != '/' { e += 1 }
+            if p < b.len() && b[p] == '@' && e + 1 < b.len() {
+                p = e + 1; e = p; while e < b.len() && b[e] != '/' { e += 1 }
+            }
+            if e > p && b[p] != '.' { pkg = rest[p..e].clone() }
+        }
+        return if !pkg.is_empty() { pkg } else { path_leaf(script) }
+    }
+    let leaf = path_leaf(dir); let home = cat2("/Users/", leaf)
+    let is_home = find_sub(dir, home) + home.len() == dir.len() && dir.len() >= home.len()
+    if dev && leaf.len() > 1 && leaf != "bin" && leaf != "MacOS" && leaf != "tmp" && !has_sub(dir, "/Library/") && !is_home { return leaf }
     command.clone()
 }
-
-priv fn finish(mut p: Listener, mut rows: Vec<Server>, all: bool) needs { Mac } {
-    if !p.user_ok || p.pid <= 1 || p.ports.is_empty() || p.command.is_empty() { return }
-    let start = birth(p.pid)
-    if start == 0 { return }
-    let dir = folder(p.pid)
-    let parts = dir.split("/")
-    let leaf = if parts.is_empty() { "" } else { parts[parts.len()-1].clone() }
-    let dev = developer(p.command, leaf) && !dir.contains(".app/")
+@overflow(wrap)
+priv fn finish_scanned(mut p:Listener, start:u64, ppid:u64, pre_dir:str, has_dir:bool, pre_dev:bool,
+    my_uid:u32, my_pid:u64, mut sc:Scanner, mut rows:Vec<Server>, all:bool) needs { Mac } {
+    if !p.user_ok || p.pid <= 1 || p.eps.is_empty() || p.command.is_empty() || start == 0 { return }
+    let dir = if has_dir { pre_dir.clone() } else { folder_with(p.pid, mut sc.tmp) }
+    let leaf = path_leaf(dir)
+    let dev = !has_sub(dir, ".app/") && (pre_dev || known_developer(p.command) || (!leaf.is_empty() && eq_icase(leaf, p.command)))
     if !dev && !all { return }
-    let node = p.command == "node" || p.command == "nodejs"
-    let origin = metadata(p.pid, node)
-    if birth(p.pid) != start { return }
+    let origin = cached_origin(p.pid, start, ppid, p.command == "node" || p.command == "nodejs", my_uid, my_pid, mut sc)
+    if birth_fast(p.pid, my_uid, my_pid, mut sc.bsd_buf) != start { return }
     let name = service_name(p.command, origin.script, dir, dev)
-    p.ports.sort()
-    let port_list: str = ""
-    for port in p.ports {
-        if !port_list.is_empty() { port_list.push(", ") }
-        port_list.push("$port")
+    for i in 1..p.eps.len() {
+        let cur = p.eps[i].clone(); let j = i
+        while j > 0 && p.eps[j - 1].port > cur.port { p.eps[j] = p.eps[j - 1].clone(); j -= 1 }
+        p.eps[j] = move cur
     }
-    for port in p.ports {
-        let .Some(host) = p.hosts.lookup(port) else { continue }
-        let address = "$host:$port"
+    let port_list:str = ""
+    for k in 0..p.eps.len() { if k > 0 { spush(mut port_list, ", ") }; push_u(mut port_list, p.eps[k].port) }
+    let pid_s = ustr(p.pid); let start_s = ustr(start)
+    for ep in p.eps {
+        let ps = ustr(ep.port); let id = ""
+        push_sep(mut id, pid_s); push_sep(mut id, start_s); push_sep(mut id, ps); push_sep(mut id, port_list)
+        push_sep(mut id, p.command); push_sep(mut id, name); push_sep(mut id, ep.host); push_sep(mut id, dir)
+        push_sep(mut id, origin.script); push_sep(mut id, origin.executable)
+        push_sep(mut id, origin.ancestor); push_sep(mut id, origin.parent); push_sep(mut id, ep.binding)
         rows.push(Server {
-            id: std.json.encode<Vec<str>>(["${p.pid}", "$start", "$port", port_list.clone(), p.command.clone(), name.clone(), host.clone(), dir.clone(), origin.script.clone(), origin.executable.clone(), origin.ancestor.clone(), origin.parent.clone(), p.bindings.get(port) ?? ""])
-            folder: dir.clone(), origin: origin.clone(), binding: p.bindings.get(port) ?? "",
-            name: name.clone(), pid: "${p.pid}", command: p.command.clone()
-            ports: port_list.clone(), address: address.clone()
-            start: start, port: port
+            id:move id, folder:dir.clone(), origin:origin.clone(), binding:ep.binding.clone(),
+            name:name.clone(), pid:pid_s.clone(), command:p.command.clone(),
+            ports:port_list.clone(), address:cat3(ep.host, ":", ps), start:start, port:ep.port
         })
     }
 }
 
+priv fn delay_at(idx:u64) -> u64 { match idx { 0 => 1, 1 => 2, 2 => 5, _ => 10 } }
+priv fn valid_delay(v:u64) -> bool { v == 1 || v == 2 || v == 5 || v == 10 }
+priv fn interval_button(tag:u64) -> bool { tag >= 20 && tag <= 23 }
+@overflow(wrap) priv fn change_setting(mut prefs:Settings, tag:u64) {
+    if tag == 10 { prefs = Settings {} }
+    if interval_button(tag) { prefs.interval = delay_at(tag - 20) }
+    if tag == 12 { prefs.all = !prefs.all }
+    if tag == 13 { prefs.sendoff = !prefs.sendoff }
+    if tag == 14 { prefs.motion = !prefs.motion }
+    if tag >= 15 && tag <= 17 { prefs.theme = tag - 15 }
+}
+@inline(never) priv fn process_key(row:Server) -> str { cat3(row.pid, "/", ustr(row.start)) }
+
 test "duplicate stacks and IPv6 share the listener port" {
     let p = Listener {}
-    add_socket(mut p, "127.0.0.1:8080")
-    add_socket(mut p, "[::1]:8080")
-    add_socket(mut p, "*:65536")
-    assert p.ports.len() == 1
-    assert p.ports[0] == 8080
-    assert (p.bindings.get(8080) ?? "") == "127.0.0.1:8080, [::1]:8080"
+    add_socket(mut p, "127.0.0.1:8080"); add_socket(mut p, "[::1]:8080"); add_socket(mut p, "*:65536")
+    assert p.eps.len() == 1 && p.eps[0].port == 8080 && p.eps[0].binding == "127.0.0.1:8080, [::1]:8080"
 }
-
-
-priv fn delays() -> Vec<u64> { [1,2,5,10] }
-priv fn valid_delay(value: u64) -> bool {
-    delays().contains(value)
-}
-
-priv fn interval_button(tag:u64) -> bool { tag>=20 && tag<=23 }
-priv fn change_setting(mut prefs:Settings,tag:u64) {
-    if tag==10 { prefs=Settings {} }
-    if interval_button(tag) { prefs.interval=delays()[tag-20] }
-    if tag==12 { prefs.all = !prefs.all }
-    if tag==13 { prefs.sendoff = !prefs.sendoff }
-    if tag==14 { prefs.motion = !prefs.motion }
-    if tag>=15 && tag<=17 { prefs.theme=tag-15 }
-}
-
-priv fn process_key(row: Server) -> str {
-    "${row.pid}/${row.start}"
-}
-
 test "settings honor the supported intervals and reset" {
-    let prefs = Settings {}
-    assert prefs.theme == 0
-    change_setting(mut prefs,17)
-    change_setting(mut prefs,18)
-    assert prefs.theme==2
-    for tag in [23u64,21,22,20] {
-        let expected:u64=match tag { 23=>10, 21=>2, 22=>5, _=>1 }
-        change_setting(mut prefs,tag)
-        assert prefs.interval==expected
-        change_setting(mut prefs,tag)
-        assert prefs.interval==expected && prefs.theme==2
+    let prefs = Settings {}; assert prefs.theme == 0
+    change_setting(mut prefs, 17); change_setting(mut prefs, 18); assert prefs.theme == 2
+    for tag in [23u64, 21, 22, 20] {
+        let exp:u64 = match tag { 23 => 10, 21 => 2, 22 => 5, _ => 1 }
+        change_setting(mut prefs, tag); assert prefs.interval == exp
+        change_setting(mut prefs, tag); assert prefs.interval == exp && prefs.theme == 2
     }
-    change_setting(mut prefs,13)
-    assert !prefs.sendoff
-    change_setting(mut prefs,10)
-    assert prefs.interval==1 && prefs.sendoff && prefs.theme==0
+    change_setting(mut prefs, 13); assert !prefs.sendoff
+    change_setting(mut prefs, 10); assert prefs.interval == 1 && prefs.sendoff && prefs.theme == 0
 }
-
 test "elapsed time uses process microseconds and avoids negative ages" {
-    assert up(100,10)==""
-    assert up(100,30000100)=="Up <1m"
-    assert up(100,3660000100)=="Up 1h 1m"
+    assert up(100, 10) == "" && up(100, 30000100) == "Up <1m" && up(100, 3660000100) == "Up 1h 1m"
 }
-
 test "port parsing keeps a bound address and ignores invalid sockets" {
     let p = Listener {}
-    add_socket(mut p, "[2001:db8::9]:8080")
-    add_socket(mut p, "127.0.0.1:0")
-    add_socket(mut p, "no port")
-    assert p.ports.len() == 1
-    assert (p.hosts.get(8080) ?? "") == "[2001:db8::9]"
-    add_socket(mut p, "*:8080")
-    assert (p.hosts.get(8080) ?? "") == "127.0.0.1"
+    add_socket(mut p, "[2001:db8::9]:8080"); add_socket(mut p, "127.0.0.1:0"); add_socket(mut p, "no port")
+    assert p.eps.len() == 1 && p.eps[0].host == "[2001:db8::9]"
+    add_socket(mut p, "*:8080"); assert p.eps[0].host == "127.0.0.1"
 }
-
 test "all ports on a process share a stop key until its PID is reused" {
-    let row = Server {
-        id: "one", pid: "123", name: "demo", command: "node", ports: "80, 443",
-        address: "localhost:80", start: 10, port: 80
-    }
-    let first = process_key(row)
-    row.id = "two"
-    row.port = 443
-    assert first == process_key(row)
-    row.start = 11
-    assert first != process_key(row)
+    let row = Server { id:"one", pid:"123", name:"demo", command:"node", ports:"80, 443", address:"localhost:80", start:10, port:80 }
+    let first = process_key(row); row.id = "two"; row.port = 443; assert first == process_key(row)
+    row.start = 11; assert first != process_key(row)
 }
-
 test "prefer a Node package or script to an inherited directory" {
     assert service_name("node", "/opt/node_modules/@scope/example/dist/tool-server.cjs", "/tmp/c", true) == "example"
     assert service_name("node", "/src/api.js", "/tmp/c", true) == "api.js"
     assert service_name("node", "", "/tmp/c", true) == "node"
     assert service_name("Python", "", "/tmp/fruit-shop", true) == "fruit-shop"
 }
-
 test "opening legacy settings keeps preferences and follows the system" {
-    let prefs=std.json.decode<Settings>("{\"all\":true,\"askAlways\":true,\"motion\":false,\"interval\":5}") ?? Settings {}
-    assert prefs.all && prefs.sendoff && !prefs.motion && prefs.interval==5 && prefs.theme==0
+    let prefs = decode_settings("{\"all\":true,\"askAlways\":true,\"motion\":false,\"interval\":5}")
+    assert prefs.all && prefs.sendoff && !prefs.motion && prefs.interval == 5 && prefs.theme == 0
+    let rt = decode_settings(encode_settings(prefs))
+    assert rt.all && rt.sendoff && !rt.motion && rt.interval == 5 && rt.theme == 0
 }
-
 test "scanner returns listening endpoints from real user-owned processes" {
     provide { Mac } {
-        let result=scan(true)
-        assert result.is_some()
-        let rows=result ?? []
-        for row in rows { assert row.start>0 && row.port>0 && !row.binding.is_empty() }
+        let result = scan(true); assert result.is_some()
+        for row in result ?? [] { assert row.start > 0 && row.port > 0 && !row.binding.is_empty() }
     }
 }
-
 test "seven mascots fill the pool before repeating and survive refresh" {
     provide { Mac } {
-        let rows:Vec<Server>=[]
+        let rows:Vec<Server> = []
         for i in 0..14 {
-            rows.push(Server {id:"$i",name:"test",command:"node",pid:"32",ports:"$i",address:"localhost:$i",start:42,port:i})
+            let s = ustr(i)
+            rows.push(Server { id:s.clone(), name:"test", command:"node", pid:"32", ports:s.clone(), address:cat2("localhost:", s), start:42, port:i })
         }
-        let art=distribute(rows,Map.new())
-        let again=distribute(rows,art)
-        let first:Vec<u64>=[]
+        let art = distribute(rows, []); let again = distribute(rows, art); let first:Vec<u64> = []
         for i in 0..14 {
-            let k=art_key(rows[i])
-            let id=art.get(k) ?? 9
-            assert id<7 && (again.get(k) ?? 9)==id
-            if i<7 { assert !first.contains(id); first.push(id) }
+            let k = art_key(rows[i]); let id = slot_get(art, k) ?? 9
+            assert id < 7 && (slot_get(again, k) ?? 9) == id
+            if i < 7 { assert !first.contains(id); first.push(id) }
         }
     }
 }
-
 test "same port on separate IPv4 and IPv6 processes keeps distinct URLs" {
-    let v4=Listener {}
-    let v6=Listener {}
-    add_socket(mut v4,"127.0.0.1:8080")
-    add_socket(mut v6,"[::1]:8080")
-    add_socket(mut v4,"0.0.0.0:8081")
-    add_socket(mut v6,"[::]:8081")
-    for port in 8080..8082 {
-        assert (v4.hosts.get(port) ?? "")=="127.0.0.1"
-        assert (v6.hosts.get(port) ?? "")=="[::1]"
-    }
+    let v4 = Listener {}; let v6 = Listener {}
+    add_socket(mut v4, "127.0.0.1:8080"); add_socket(mut v6, "[::1]:8080")
+    add_socket(mut v4, "0.0.0.0:8081"); add_socket(mut v6, "[::]:8081")
+    for i in 0..2 { assert v4.eps[i].host == "127.0.0.1" && v6.eps[i].host == "[::1]" }
 }

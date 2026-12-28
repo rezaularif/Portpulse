@@ -1,7 +1,5 @@
 namespace portpulse
 
-// Darwin arm64. Use the sizes from the platform SDK's libproc and proc_info headers.
-// Only read fields from a complete record, and only for the current account.
 extern service Mac {
     fn uid() -> u32 = "getuid";
     fn pid() -> u32 = "getpid";
@@ -10,116 +8,147 @@ extern service Mac {
     fn info(pid:u32, kind:u32, arg:u64, @ptr mut buf:[u8], n:i32) -> i32 = "proc_pidinfo";
     fn socket(pid:u32, fd:u32, kind:u32, @ptr mut buf:[u8], n:i32) -> i32 = "proc_pidfdinfo";
     fn path(pid:u32, @ptr mut buf:[u8], n:u32) -> i32 = "proc_pidpath";
+    fn sysctl_size(@ptr mib:[i32], count:u32, buf:u64, @ptr mut size:[u64], newp:u64, len:u64) -> i32 = "sysctl";
     fn sysctl(@ptr mib:[i32], count:u32, @ptr mut buf:[u8], @ptr mut size:[u64], newp:u64, len:u64) -> i32 = "sysctl";
     fn ip(family:u32, @ptr src:[u8], @ptr mut buf:[u8], n:u32) -> u64 = "inet_ntop";
     fn random(upper:u32) -> u32 = "arc4random_uniform";
 }
-priv fn word(bytes:[u8], offset:u64) -> u32 { std.bytes.load_u32_le(bytes,offset) }
-priv fn zero_end(bytes:[u8], start:u64, limit:u64) -> u64 {
-    let i = start
-    while i < limit && bytes[i] != 0 { i += 1 }
-    i
+
+priv struct OriginCache { pid:u64, start:u64, ppid:u64, origin:Origin }
+priv struct Scanner {
+    pids:std.bytes.Bytes = std.bytes.Bytes.new(), bsd_buf:std.bytes.Bytes = std.bytes.Bytes.new(),
+    fds:std.bytes.Bytes = std.bytes.Bytes.new(), ip:std.bytes.Bytes = std.bytes.Bytes.new(),
+    tmp:std.bytes.Bytes = std.bytes.Bytes.new(), origins:Vec<OriginCache> = []
 }
-priv fn bsd(pid:u64, mut b:std.bytes.Bytes) -> bool needs { Mac } {
-    pid > 1 && pid <= 2147483647 && pid != Mac.pid().to_u64() &&
-        Mac.info(pid.to_u32(),3,0,mut b,136) == 136 && Mac.uid() != 0 &&
-        word(b,20) == Mac.uid() && word(b,28) == Mac.uid()
+
+@inline(never) priv fn ensure_buf(mut b:std.bytes.Bytes, size:u64) { if b.len() < size { b = std.bytes.Bytes.zeroed(size) } }
+@inline(never) priv fn word(bytes:[u8], offset:u64) -> u32 { std.bytes.load_u32_le(bytes, offset) }
+@inline(never) @overflow(wrap) priv fn bsd_start(b:[u8]) -> u64 { std.bytes.load_u64_le(b, 120) * 1000000 + std.bytes.load_u64_le(b, 128) }
+@inline(never) @overflow(wrap) priv fn skip_z(s:[u8], start:u64, n:u64, want_z:bool) -> u64 {
+    let i = start; while i < n && (s[i] == 0) == want_z { i += 1 }; i
 }
-priv fn birth(pid:u64) -> u64 needs { Mac } {
-    let buf = std.bytes.Bytes.zeroed(136)
-    if !bsd(pid,mut buf) { return 0 }
-    std.bytes.load_u64_le(buf,120)*1000000 + std.bytes.load_u64_le(buf,128)
+@inline(never) priv fn cstr_range(b:[u8], start:u64, limit:u64) -> str {
+    utf8_str(b, start, skip_z(b, start, umin(limit, b.len()), false))
 }
-priv fn folder(pid:u64) -> str needs { Mac } {
-    let buf = std.bytes.Bytes.zeroed(2352)
-    if Mac.info(pid.to_u32(),9,0,mut buf,2352) != 2352 { return "" }
-    buf.to_str_range(152,zero_end(buf,152,1176)) ?? ""
+@inline(never)
+priv fn bsd_fast(pid:u64, my_uid:u32, my_pid:u64, mut b:std.bytes.Bytes) -> bool needs { Mac } {
+    pid > 1 && pid <= 2147483647 && pid != my_pid && my_uid != 0 &&
+        Mac.info(pid.to_u32(), 3, 0, mut b, 136) == 136 && word(b, 20) == my_uid && word(b, 28) == my_uid
 }
-priv fn executable(pid:u64) -> str needs { Mac } {
-    let buf = std.bytes.Bytes.zeroed(4096)
-    if Mac.path(pid.to_u32(),mut buf,4096) <= 0 { return "" }
-    buf.to_str_range(0,zero_end(buf,0,4096)) ?? ""
+@inline(never) priv fn birth_fast(pid:u64, my_uid:u32, my_pid:u64, mut buf:std.bytes.Bytes) -> u64 needs { Mac } {
+    if bsd_fast(pid, my_uid, my_pid, mut buf) { bsd_start(buf) } else { 0 }
 }
-// KERN_PROCARGS2. Accept only an absolute script path in argv[1]. Do not
-// expose other arguments, inline programs or environment variables.
-priv fn script_path(pid:u64) -> str needs { Mac } {
-    let mib: Vec<i32> = [1,49,pid.to_i32()]
-    let size: Vec<u64> = [1048576]
-    let b = std.bytes.Bytes.zeroed(1048576)
-    if Mac.sysctl(mib,3,mut b,mut size,0,0) != 0 || size[0] <= 4 || word(b,0) < 2 { return "" }
-    let n = size[0]
-    let i = zero_end(b,4,n)
-    while i < n && b.byte(i) == 0 { i += 1 }
-    i = zero_end(b,i,n)+1
-    if i >= n || b.byte(i) != '/' { return "" }
-    let end = zero_end(b,i,n)
-    if end == n || end-i >= 4096 { return "" }
-    let path = b.to_str_range(i,end) ?? ""
-    if path.ends_with(".js") || path.ends_with(".cjs") || path.ends_with(".mjs") ||
-        path.ends_with(".ts") || path.ends_with(".mts") || path.ends_with(".cts") { path } else { "" }
+@inline(never) priv fn folder_with(pid:u64, mut buf:std.bytes.Bytes) -> str needs { Mac } {
+    ensure_buf(mut buf, 2352)
+    if Mac.info(pid.to_u32(), 9, 0, mut buf, 2352) != 2352 { return "" }
+    cstr_range(buf, 152, 1176)
 }
-priv fn metadata(pid:u64,node:bool) -> Origin needs { Mac } {
-    let data = Origin { executable: executable(pid), script: if node { script_path(pid) } else { "" } }
-    let b = std.bytes.Bytes.zeroed(136)
-    let current = pid
-    for i in 0..12 {
-        if !bsd(current,mut b) { break }
-        let parent = word(b,16).to_u64()
-        if parent == current || birth(parent) == 0 { break }
-        current = parent
-        let path = executable(parent)
-        if path.is_empty() { break }
-        let parts = path.split("/")
-        if i == 0 { data.parent = "${parts[parts.len()-1]} (PID $parent)" }
-        if path.contains(".app/Contents/") {
-            let prefix = path.split(".app/Contents/")[0].split("/")
-            data.ancestor = prefix[prefix.len()-1].clone()
-            break
-        }
+@inline(never) priv fn executable_with(pid:u64, mut buf:std.bytes.Bytes) -> str needs { Mac } {
+    ensure_buf(mut buf, 4096)
+    if Mac.path(pid.to_u32(), mut buf, 4096) <= 0 { return "" }
+    cstr_range(buf, 0, 4096)
+}
+@overflow(wrap)
+priv fn script_path_with(pid:u64, mut b:std.bytes.Bytes) -> str needs { Mac } {
+    let mib:Vec<i32> = [1, 49, pid.to_i32()]; let size:Vec<u64> = [0]
+    if Mac.sysctl_size(mib, 3, 0, mut size, 0, 0) != 0 { return "" }
+    let need = size[0]
+    if need <= 4 || need > 1048576 { return "" }
+    ensure_buf(mut b, need); size[0] = b.len()
+    if Mac.sysctl(mib, 3, mut b, mut size, 0, 0) != 0 { return "" }
+    let got = size[0]
+    if got <= 4 || word(b, 0) < 2 { return "" }
+    let s:[u8] = b; let n = umin(got, s.len())
+    let i = skip_z(s, skip_z(s, skip_z(s, 4, n, false), n, true), n, false) + 1
+    if i >= n || s[i] != '/' { return "" }
+    let end = skip_z(s, i, n, false)
+    if end == n || end - i >= 4096 { return "" }
+    let d = end
+    while d > i { d -= 1; if s[d] == '.' { break } }
+    if d >= i && s[d] == '.' {
+        let ext = utf8_str(s, d, end)
+        if !has_sub(ext, "|") && has_sub("|.js|.cjs|.mjs|.ts|.mts|.cts|", cat3("|", ext, "|")) { return utf8_str(s, i, end) }
     }
+    ""
+}
+@overflow(wrap)
+priv fn cached_origin(pid:u64, start:u64, ppid:u64, node:bool, my_uid:u32, my_pid:u64, mut sc:Scanner) -> Origin needs { Mac } {
+    for entry in sc.origins {
+        if entry.pid == pid && entry.start == start && entry.ppid == ppid { return entry.origin.clone() }
+    }
+    let data = Origin { executable:executable_with(pid, mut sc.tmp), script:if node { script_path_with(pid, mut sc.tmp) } else { "" } }
+    let cur = pid
+    for i in 0..12 {
+        if !bsd_fast(cur, my_uid, my_pid, mut sc.bsd_buf) { break }
+        let parent = word(sc.bsd_buf, 16).to_u64()
+        if parent == cur || birth_fast(parent, my_uid, my_pid, mut sc.bsd_buf) == 0 { break }
+        cur = parent
+        let p = executable_with(parent, mut sc.tmp)
+        if p.is_empty() { break }
+        if i == 0 {
+            let lbl = cat2(path_leaf(p), " (PID "); push_u(mut lbl, parent); spush(mut lbl, ")"); data.parent = move lbl
+        }
+        let app_at = find_sub(p, ".app/Contents/")
+        if app_at < p.len() { data.ancestor = path_leaf(p[..app_at].clone()); break }
+    }
+    sc.origins.push(OriginCache { pid:pid, start:start, ppid:ppid, origin:data.clone() })
     move data
 }
-priv fn socket_name(b:[u8]) -> str needs { Mac } {
-    // SOCKINFO_TCP, TSI_S_LISTEN. in_sockinfo stores ports in network order.
-    if word(b,256) != 2 || word(b,344) != 1 { return "" }
-    let family = word(b,184)
-    if family != 2 && family != 30 { return "" }
-    let addr = if family == 2 { 324 } else { 312 }
-    let port = b[268].to_u64()*256+b[269].to_u64()
-    let ip = std.bytes.Bytes.zeroed(64)
-    if Mac.ip(family,b[addr..328],mut ip,64) == 0 { return "" }
-    let host = ip.to_str_range(0,zero_end(ip,0,64)) ?? ""
-    if family == 2 { "$host:$port" } else { "[$host]:$port" }
+@overflow(wrap)
+priv fn add_socket_record(b:[u8], mut ip:std.bytes.Bytes, mut p:Listener) needs { Mac } {
+    if b.len() < 348 || word(b, 256) != 2 || word(b, 344) != 1 { return }
+    let family = word(b, 184)
+    if family != 2 && family != 30 { return }
+    let port = b[268].to_u64() * 256 + b[269].to_u64()
+    let addr:u64 = if family == 2 { 324 } else { 312 }
+    if port == 0 || port > 65535 || Mac.ip(family, b[addr..328], mut ip, 64) == 0 { return }
+    let raw = cstr_range(ip, 0, 64)
+    if raw.is_empty() { return }
+    let host = if family == 2 { raw } else { cat3("[", raw, "]") }
+    add_endpoint(mut p, host, port, cat3(host, ":", ustr(port)))
 }
-priv fn scan(all:bool) -> Option<Vec<Server>> needs { Mac } {
-    let pids = std.bytes.Bytes.zeroed(65536)
-    let n = Mac.pids(4,Mac.uid(),mut pids,65536)
+@overflow(wrap)
+priv fn scan_with(mut sc:Scanner, all:bool) -> Option<Vec<Server>> needs { Mac } {
+    let my_uid = Mac.uid(); let my_pid = Mac.pid().to_u64()
+    ensure_buf(mut sc.pids, 4096)
+    let cap_p = sc.pids.len().to_i32(); let n = Mac.pids(4, my_uid, mut sc.pids, cap_p)
+    while n >= cap_p && sc.pids.len() < 65536 {
+        sc.pids = std.bytes.Bytes.zeroed(umin(65536, sc.pids.len() * 2))
+        cap_p = sc.pids.len().to_i32(); n = Mac.pids(4, my_uid, mut sc.pids, cap_p)
+    }
     if n <= 0 || n >= 65536 { return .None }
-    let rows: Vec<Server> = []
-    let b = std.bytes.Bytes.zeroed(136)
-    let fds = std.bytes.Bytes.zeroed(8192)
-    let socket = std.bytes.Bytes.zeroed(792)
-    for k in 0..n.to_u64()/4 {
-        let pid = word(pids,k*4)
-        if !bsd(pid.to_u64(),mut b) { continue }
-        let cap = fds.len().to_i32(); let len = Mac.info(pid,1,0,mut fds,cap)
-        while len == fds.len().to_i32() && len < 8388608 {
-            fds = std.bytes.Bytes.zeroed(fds.len()*2)
-            cap = fds.len().to_i32(); len = Mac.info(pid,1,0,mut fds,cap)
+    ensure_buf(mut sc.bsd_buf, 136); ensure_buf(mut sc.fds, 4096); ensure_buf(mut sc.tmp, 4096); ensure_buf(mut sc.ip, 64)
+    let rows:Vec<Server> = []
+    for k in 0..n.to_u64() / 4 {
+        let pid = word(sc.pids, k * 4)
+        if !bsd_fast(pid.to_u64(), my_uid, my_pid, mut sc.bsd_buf) || word(sc.bsd_buf, 96) == 0 { continue }
+        let start = bsd_start(sc.bsd_buf); let ppid = word(sc.bsd_buf, 16).to_u64()
+        let cmd = cstr_range(sc.bsd_buf, 64, 96)
+        if cmd.is_empty() { cmd = cstr_range(sc.bsd_buf, 48, 64) }
+        if cmd.is_empty() { continue }
+        let cap = sc.fds.len().to_i32(); let len = Mac.info(pid, 1, 0, mut sc.fds, cap)
+        while len == sc.fds.len().to_i32() && len < 8388608 {
+            sc.fds = std.bytes.Bytes.zeroed(sc.fds.len() * 2); cap = sc.fds.len().to_i32(); len = Mac.info(pid, 1, 0, mut sc.fds, cap)
         }
         if len <= 0 { continue }
-        let p = Listener { pid:pid.to_u64(), user_ok:true }
-        for j in 0..len.to_u64()/8 {
-            if word(fds,j*8+4) != 2 { continue }
-            if Mac.socket(pid,word(fds,j*8),3,mut socket,792) != 792 { continue }
-            let value = socket_name(socket)
-            if !value.is_empty() { add_socket(mut p,value) }
+        let pre_dir:str = ""; let has_dir = false; let checked = all; let dev = false
+        let p = Listener { pid:pid.to_u64(), command:move cmd, user_ok:true }
+        for j in 0..len.to_u64() / 8 {
+            if word(sc.fds, j * 8 + 4) != 2 { continue }
+            if !checked {
+                checked = true; dev = known_developer(p.command)
+                if !dev {
+                    pre_dir = folder_with(pid.to_u64(), mut sc.tmp); has_dir = true
+                    let leaf = path_leaf(pre_dir)
+                    if leaf.is_empty() || has_sub(pre_dir, ".app/") || !eq_icase(leaf, p.command) { break }
+                    dev = true
+                }
+            }
+            if Mac.socket(pid, word(sc.fds, j * 8), 3, mut sc.tmp, 792) == 792 { add_socket_record(sc.tmp, mut sc.ip, mut p) }
         }
-        if p.ports.is_empty() { continue }
-        p.command = b.to_str_range(64,zero_end(b,64,96)) ?? ""
-        if p.command.is_empty() { p.command = b.to_str_range(48,zero_end(b,48,64)) ?? "" }
-        if std.bytes.load_u64_le(b,120)*1000000 + std.bytes.load_u64_le(b,128) != birth(p.pid) { continue }
-        finish(mut p,mut rows,all)
+        if !p.eps.is_empty() { finish_scanned(mut p, start, ppid, pre_dir, has_dir, dev, my_uid, my_pid, mut sc, mut rows, all) }
     }
+    if sc.origins.len() > rows.len() + 32 { sc.origins = [] }
     .Some(move rows)
 }
+priv fn scan(all:bool) -> Option<Vec<Server>> needs { Mac } { let sc = Scanner {}; scan_with(mut sc, all) }
