@@ -19,7 +19,7 @@
 
 ## Quick start
 
-Download **[PortPulse.dmg](https://github.com/rezaularif/Portpulse/releases/latest/download/PortPulse.dmg)** (~105 KB, Apple silicon, macOS Sequoia 15+) from [Releases](https://github.com/rezaularif/Portpulse/releases/latest) and drag **PortPulse.app** to **Applications**. Because release builds are ad hoc signed, run `xattr -cr /Applications/PortPulse.app` (or right-click → **Open**) on first launch.
+Download **[PortPulse.dmg](https://github.com/rezaularif/Portpulse/releases/latest/download/PortPulse.dmg)** (~122 KB, Apple silicon, macOS Sequoia 15+, signed & notarized by Apple) from [Releases](https://github.com/rezaularif/Portpulse/releases/latest) and drag **PortPulse.app** to **Applications**.
 
 Or build from source with Xcode Command Line Tools and [Blood 0.0.25](https://blood-lang.org/):
 
@@ -114,7 +114,7 @@ SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh
 codesign --verify --deep --strict --verbose=2 build/PortPulse.app
 ```
 
-Developer ID builds enable the hardened runtime and request a secure timestamp. Notarization is a separate step.
+Developer ID builds enable the hardened runtime and request a secure timestamp. Pass `NOTARY_PROFILE="your-keychain-profile"` to also notarize and staple both `PortPulse.app` and `PortPulse.dmg` automatically.
 
 </details>
 

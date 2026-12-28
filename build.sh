@@ -39,11 +39,22 @@ flags=()
 if [[ "$identity" != "-" ]]; then flags+=(--options runtime --timestamp); fi
 codesign --force --sign "$identity" ${flags[@]+"${flags[@]}"} "$app"
 codesign --verify --deep --strict "$app"
+if [[ -n "${NOTARY_PROFILE:-}" && "$identity" != "-" ]]; then
+    ditto -c -k --keepParent "$app" "$temp/app.zip"
+    xcrun notarytool submit "$temp/app.zip" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$app"
+fi
 if [[ "${SKIP_DMG:-0}" != "1" ]]; then
     dmg="${DMG_PATH:-${app%.app}.dmg}"
     mkdir -p "$temp/dmg"
     cp -R "$app" "$temp/dmg/PortPulse.app"
     ln -s /Applications "$temp/dmg/Applications"
     hdiutil create -volname "PortPulse" -srcfolder "$temp/dmg" -fs HFS+ -layout NONE -format ULMO -ov "$dmg" >/dev/null
-    if [[ "$identity" != "-" ]]; then codesign --force --sign "$identity" --timestamp "$dmg"; fi
+    if [[ "$identity" != "-" ]]; then
+        codesign --force --sign "$identity" --timestamp "$dmg"
+        if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+            xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait
+            xcrun stapler staple "$dmg"
+        fi
+    fi
 fi
