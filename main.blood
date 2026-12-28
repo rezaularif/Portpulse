@@ -1,0 +1,236 @@
+namespace portpulse
+
+priv struct State {
+    prefs:Settings = Settings {}
+    rows:Vec<Server> = []
+    art:Map<str,u64> = Map.new()
+    pending:Map<str,u64> = Map.new()
+    hits:Vec<Hit> = []
+    exits:Vec<Farewell> = []
+    page:str = "list"
+    selected:str = ""
+    message:str = ""
+    expires:u64 = 0
+    hover:u64 = 0
+    hover_at:u64 = 0
+    opened:u64 = 0
+    changed:u64 = 0
+    dirty:bool = true
+    rebuild:bool = true
+    error:bool = false
+    night:bool = false
+    animate:bool = true
+    offset:f64 = 0.0
+    saved_offset:f64 = 0.0
+    extent:f64 = 0.0
+    viewport:f64 = 0.0
+    grip:f64 = -1.0
+    tip:f64 = 176.0
+    version:str = ""
+}
+
+priv fn art_key(row:Server) -> str { "${row.pid}/${row.start}/${row.port}" }
+priv fn distribute(rows:Vec<Server>,previous:Map<str,u64>) -> Map<str,u64> needs { Mac } {
+    let next:Map<str,u64> = Map.new()
+    let usage:Vec<u64> = [0,0,0,0,0,0,0]
+    for row in rows {
+        let k=art_key(row)
+        if previous.lookup(k) is .Some(id) {
+            usage[id]+=1
+            next.insert(k,id)
+        }
+    }
+    for row in rows {
+        let k=art_key(row)
+        if next.contains(k) { continue }
+        let candidates:Vec<u64> = []
+        let best = rows.len()+1
+        for i in 0..7 {
+            if usage[i] < best { best=usage[i]; candidates=[] }
+            if usage[i] == best { candidates.push(i) }
+        }
+        let id=candidates[Mac.random(candidates.len().to_u32()).to_u64()]
+        usage[id]+=1
+        next.insert(k,id)
+    }
+    move next
+}
+priv fn invalidate(mut s:State) { s.dirty=true; s.rebuild=true }
+priv fn page(mut s:State,next:str) needs { UI } {
+    if s.page=="list" { s.saved_offset=s.offset }
+    s.offset=if next=="list" { s.saved_offset } else { 0.0 }
+    s.page=next.clone()
+    s.hover=0
+    s.changed=now()
+    s.expires=0
+    s.grip= -1.0
+    invalidate(mut s)
+}
+priv fn notice(mut s:State,msg:str) needs { UI } {
+    s.message=msg.clone()
+    s.expires=now()+3000
+    s.dirty=true
+}
+priv fn index_of(rows:Vec<Server>,id:str) -> Option<u64> {
+    for i in 0..rows.len() { if rows[i].id==id { return .Some(i) } }
+    .None
+}
+priv fn refresh(mut s:State) needs { UI, Mac } {
+    let snapshot=scan(s.prefs.all)
+    let failed=snapshot.is_none()
+    let rows=snapshot ?? []
+    let mutating = failed!=s.error || rows.len()!=s.rows.len()
+    if !mutating {
+        for i in 0..rows.len() { if rows[i].id!=s.rows[i].id { mutating=true; break } }
+    }
+    s.error=failed
+    if mutating {
+        s.art=distribute(rows,s.art)
+        s.rows=move rows
+        if (s.page=="details" || s.page=="ask") && index_of(s.rows,s.selected).is_none() {
+            page(mut s,"list")
+            if !failed { notice(mut s,"This listener changed or closed.") }
+        }
+        invalidate(mut s)
+    }
+    if !failed && s.pending.len()>0 {
+        let keep:Map<str,u64>=Map.new()
+        for row in s.rows {
+            let key=process_key(row)
+            if s.pending.lookup(key) is .Some(t) {
+                if now()-t < 4000 { keep.insert(key,t) }
+                else { s.message="Still listening after Stop."; s.expires=now()+3000 }
+            }
+        }
+        if keep.len()!=s.pending.len() { invalidate(mut s) }
+        s.pending=move keep
+    }
+}
+priv fn act(mut s:State,id:str,open:bool,confirmed:bool) needs { UI, Mac } {
+    // Keep the exact row the user clicked. Never re-target a reused port.
+    refresh(mut s)
+    let .Some(i)=index_of(s.rows,id) else { notice(mut s,"This listener changed or closed."); return }
+    let row=s.rows[i]
+    if open {
+        let scheme = if row.port==443 || row.port==8443 { "https" } else { "http" }
+        let url = arg(UI.cls(c"NSURL"),c"URLWithString:",ns("$scheme://${row.address}/"))
+        if url != 0 { let _ = arg(get(UI.cls(c"NSWorkspace"),c"sharedWorkspace"),c"openURL:",url) }
+        return
+    }
+    let key=process_key(row)
+    if s.pending.contains(key) { return }
+    if !confirmed {
+        s.selected=id.clone()
+        page(mut s,"ask")
+        return
+    }
+    let pid=number(row.pid)
+    let exit=Farewell { key:key.clone(),port:row.port,name:row.name.clone(),icon:s.art.get(art_key(row)) ?? 0,slot:i }
+    let ok=pid>1 && row.start!=0 && birth(pid)==row.start && Mac.kill(pid.to_u32(),15)==0
+    if ok {
+        s.exits.push(move exit)
+        s.pending.insert(key,now())
+        page(mut s,"leaving")
+    }
+    else { notice(mut s,"Could not stop this process.") }
+}
+priv fn choose(mut s:State,tag:u64) needs { UI,Mac } {
+    if tag==2 { page(mut s,"settings") }
+    else if tag==3 { page(mut s,"list") }
+    else if tag==4 { refresh(mut s); s.opened=now(); s.dirty=true }
+    else if tag==6 {
+        let id=s.selected.clone()
+        if s.page=="ask" { act(mut s,id,false,true) }
+    } else if tag>=10 && tag<=17 {
+        change_setting(mut s.prefs,tag)
+        save(s.prefs)
+        s.night=dark(s.prefs.theme)
+        s.animate=motion(s.prefs)
+        if tag==10 || tag==12 { refresh(mut s) }
+        invalidate(mut s)
+    } else if tag>=100 && s.page=="list" {
+        let i=(tag-100)/3
+        if i>=s.rows.len() { return }
+        let id=s.rows[i].id.clone()
+        if (tag-100)%3==0 {
+            s.selected=id.clone()
+            page(mut s,"details")
+        } else { act(mut s,id,(tag-100)%3==1,false) }
+    }
+}
+
+pub fn main() {
+    provide { UI,Mac } { run() }
+}
+priv fn run() needs { UI,Mac } {
+    let pool=get(UI.cls(c"NSAutoreleasePool"),c"new")
+    let h=bootstrap()
+    let s=State {prefs:saved(),version:string_of(arg(get(UI.cls(c"NSBundle"),c"mainBundle"),c"objectForInfoDictionaryKey:",ns("CFBundleShortVersionString")))}
+    call(pool,c"drain")
+    let deadline:u64=0
+    let frame:u64=0
+    let redraw:u64=0
+    let animating=false
+    let visible=false
+    loop {
+        let arena=get(UI.cls(c"NSAutoreleasePool"),c"new")
+        defer call(arena,c"drain")
+        let t=now()
+        let show=get(h.panel,c"isVisible")%256!=0
+        if !show { visible=false }
+        let wait=if visible { std.num.min(std.num.min(deadline,frame),t+1000) } else { 0 }
+        let until=if !visible { get(UI.cls(c"NSDate"),c"distantFuture") }
+            else { UI.float_arg(UI.cls(c"NSDate"),UI.sel(c"dateWithTimeIntervalSinceNow:"),if wait>t { (wait-t).to_f64()/1000.0 } else { 0.0 }) }
+        let ev=UI.event(h.app,UI.sel(c"nextEventMatchingMask:untilDate:inMode:dequeue:"),18446744073709551615,until,h.mode,true)
+        let kind=get(ev,c"type")
+        let local=visible && get(ev,c"window")==h.panel
+        let consumed=false
+        if local && kind==10 {
+            let code=get(ev,c"keyCode")%65536
+            if code==53 {
+                if s.page=="list" { set(h.panel,c"orderOut:",0); visible=false }
+                else { page(mut s,"list") }
+                consumed=true
+            } else if code==15 && get(ev,c"modifierFlags")/1048576%2==1 { choose(mut s,4); consumed=true }
+        }
+        if local && (kind==22 || kind==5 || kind==1 || kind==2 || kind==6) {
+            consumed=pointer(mut s,h,ev,kind)
+        }
+        if ev!=0 && !consumed { set(h.app,c"sendEvent:",ev) }
+        let tag=get(h.target,c"tag")
+        if tag!=0 { set(h.target,c"setTag:",0) }
+        if tag==5 { break }
+        let tick=now()
+        if tag==1 {
+            if visible { set(h.panel,c"orderOut:",0); visible=false; continue }
+            visible=true
+            s.offset=0.0; s.saved_offset=0.0
+            page(mut s,"list")
+            s.changed=0; s.opened=tick; deadline=0
+        } else if !visible || get(h.panel,c"isVisible")%256==0 { continue }
+        if tag>1 { choose(mut s,tag); deadline=std.num.min(deadline,tick+s.prefs.interval*1000) }
+        if s.pending.len()>0 { deadline=std.num.min(deadline,tick+200) }
+        if tick>=deadline {
+            refresh(mut s)
+            deadline=now()+if s.pending.len()>0 { 200 } else { s.prefs.interval*1000 }
+            s.animate=motion(s.prefs)
+        }
+        let night=dark(s.prefs.theme)
+        if night!=s.night { s.night=night; s.dirty=true }
+        if tick>=redraw { redraw=tick+10000; s.dirty=true }
+        if !s.exits.is_empty() { advance(mut s,tick) }
+        if s.expires>0 && tick>=s.expires { s.expires=0; s.dirty=true }
+        let moving=s.animate && ((s.page=="leaving" && s.prefs.sendoff && tick<s.changed+880) || tick<s.opened+880 || tick<s.changed+180 || (s.hover>=100 && tick<s.hover_at+640))
+        if s.dirty || (moving && frame<=tick) || (animating && !moving) {
+            draw(mut s,h,tick)
+            frame=if moving { tick+40 } else { deadline }
+        } else if !moving { frame=deadline }
+        animating=moving
+        for exit in s.exits {
+            if s.page=="list" && exit.began>0 { frame=std.num.min(frame,exit.began+920) }
+        }
+        if s.expires>0 { frame=std.num.min(frame,s.expires) }
+        if tag==1 { set(h.panel,c"makeKeyAndOrderFront:",0) }
+        call(h.app,c"updateWindows")
+    }
+}

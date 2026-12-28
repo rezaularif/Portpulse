@@ -1,0 +1,155 @@
+namespace portpulse
+
+// Typed Darwin arm64 calls. Rectangles and points are passed by value, including
+// on return. Every temporary Cocoa object belongs to the current event pool.
+@repr(C) @derive(Copy)
+priv struct Rect { x:f64, y:f64, w:f64, h:f64 }
+@repr(C) @derive(Copy)
+priv struct Pair { x:f64, y:f64 }
+extern service UI {
+    fn cls(n:std.ffi.CStr) -> u64 = "objc_getClass";
+    fn sel(n:std.ffi.CStr) -> u64 = "sel_registerName";
+    fn subclass(base:u64, n:std.ffi.CStr, size:u64) -> u64 = "objc_allocateClassPair";
+    fn register(cls:u64) = "objc_registerClassPair";
+    fn method(cls:u64,s:u64,p:u64,types:std.ffi.CStr) -> bool = "class_addMethod";
+    @c_symbol("pp_key") fn key() -> std.ffi.CFn<fn(u64,u64) -> bool>;
+    @c_symbol("pp_first") fn first() -> std.ffi.CFn<fn(u64,u64,u64) -> bool>;
+    @c_symbol("pp_click") fn click() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>;
+    @c_symbol("pp_resign") fn resign() -> std.ffi.CFn<fn(u64,u64,u64) -> ()>;
+    fn get(o:u64,s:u64) -> u64 = "objc_msgSend";
+    fn call(o:u64,s:u64) = "objc_msgSend";
+    fn arg(o:u64,s:u64,v:u64) -> u64 = "objc_msgSend";
+    fn set(o:u64,s:u64,v:u64) = "objc_msgSend";
+    fn two(o:u64,s:u64,v:u64,k:u64) = "objc_msgSend";
+    fn dbl(o:u64,s:u64) -> f64 = "objc_msgSend";
+    fn float_arg(o:u64,s:u64,x:f64) -> u64 = "objc_msgSend";
+    fn font(o:u64,s:u64,x:f64,y:f64) -> u64 = "objc_msgSend";
+    fn pair(o:u64,s:u64) -> Pair = "objc_msgSend";
+    fn measure(o:u64,s:u64,d:u64) -> Pair = "objc_msgSend";
+    fn set_size(o:u64,s:u64,move p:Pair) = "objc_msgSend";
+    fn size(o:u64,s:u64,move p:Pair) -> u64 = "objc_msgSend";
+    fn text(o:u64,s:u64,move p:Pair,d:u64) = "objc_msgSend";
+    fn rect(o:u64,s:u64) -> Rect = "objc_msgSend";
+    fn frame(o:u64,s:u64,move r:Rect) = "objc_msgSend";
+    fn place(o:u64,s:u64,move r:Rect,display:bool) = "objc_msgSend";
+    fn window(o:u64,s:u64,move r:Rect,mask:u64,back:u64,delayed:bool) -> u64 = "objc_msgSend";
+    fn round(o:u64,s:u64,move r:Rect,x:f64,y:f64) -> u64 = "objc_msgSend";
+    fn paint(o:u64,s:u64,move r:Rect,move src:Rect,op:u64,alpha:f64) = "objc_msgSend";
+    fn color(o:u64,s:u64,r:f64,g:f64,b:f64,a:f64) -> u64 = "objc_msgSend";
+    fn string(o:u64,s:u64,bytes:[u8],enc:u64) -> u64 = "objc_msgSend";
+    fn data(o:u64,s:u64,bytes:[u8]) -> u64 = "objc_msgSend";
+    fn copy(o:u64,s:u64,mut bytes:[u8]) = "objc_msgSend";
+    fn event(o:u64,s:u64,mask:u64,date:u64,mode:u64,pop:bool) -> u64 = "objc_msgSend";
+    fn clock(id:i32) -> u64 = "clock_gettime_nsec_np";
+}
+priv fn get(o:u64,s:std.ffi.CStr) -> u64 needs { UI } { UI.get(o,UI.sel(s)) }
+priv fn call(o:u64,s:std.ffi.CStr) needs { UI } { UI.call(o,UI.sel(s)) }
+priv fn arg(o:u64,s:std.ffi.CStr,x:u64) -> u64 needs { UI } { UI.arg(o,UI.sel(s),x) }
+priv fn set(o:u64,s:std.ffi.CStr,x:u64) needs { UI } { UI.set(o,UI.sel(s),x) }
+priv fn ns(s:str) -> u64 needs { UI } {
+    let raw = UI.string(get(UI.cls(c"NSString"),c"alloc"),UI.sel(c"initWithBytes:length:encoding:"),s,4)
+    get(raw,c"autorelease")
+}
+priv fn decode(data:u64) -> str needs { UI } {
+    let n = get(data,c"length")
+    if n == 0 || n > 65536 { return "" }
+    let b = std.bytes.Bytes.zeroed(n)
+    UI.copy(data,UI.sel(c"getBytes:length:"),mut b)
+    b.to_str() ?? ""
+}
+priv fn string_of(obj:u64) -> str needs { UI } { decode(arg(obj,c"dataUsingEncoding:",4)) }
+priv fn resource(name:str) -> u64 needs { UI } {
+    let root = get(get(UI.cls(c"NSBundle"),c"mainBundle"),c"resourcePath")
+    let path = arg(root,c"stringByAppendingPathComponent:",ns(name))
+    UI.arg(get(UI.cls(c"NSImage"),c"alloc"),UI.sel(c"initWithContentsOfFile:"),path)
+}
+priv fn now() -> u64 needs { UI } { UI.clock(6)/1000000 }
+priv fn wall() -> u64 needs { UI } {
+    (UI.dbl(get(UI.cls(c"NSDate"),c"date"),UI.sel(c"timeIntervalSince1970"))*1000000.0).to_u64()
+}
+priv fn saved() -> Settings needs { UI } {
+    let defaults = get(UI.cls(c"NSUserDefaults"),c"standardUserDefaults")
+    let raw = decode(arg(defaults,c"dataForKey:",ns("preferences")))
+    let p = std.json.decode<Settings>(raw) ?? Settings {}
+    if !valid_delay(p.interval) { p.interval = 1 }
+    if p.theme > 2 { p.theme = 0 }
+    move p
+}
+priv fn save(p:Settings) needs { UI } {
+    let data = UI.data(UI.cls(c"NSData"),UI.sel(c"dataWithBytes:length:"),std.json.encode(p))
+    UI.two(get(UI.cls(c"NSUserDefaults"),c"standardUserDefaults"),UI.sel(c"setObject:forKey:"),data,ns("preferences"))
+}
+priv fn dark(theme:u64) -> bool needs { UI } {
+    if theme != 0 { return theme == 2 }
+    let app = get(UI.cls(c"NSApplication"),c"sharedApplication")
+    string_of(get(get(app,c"effectiveAppearance"),c"name")).contains("Dark")
+}
+priv fn motion(prefs:Settings) -> bool needs { UI } {
+    prefs.motion && get(get(UI.cls(c"NSWorkspace"),c"sharedWorkspace"),c"accessibilityDisplayShouldReduceMotion") % 256 == 0
+}
+priv fn rect(x:f64,y:f64,w:f64,h:f64) -> Rect { Rect {x:x,y:y,w:w,h:h} }
+priv fn pair(x:f64,y:f64) -> Pair { Pair {x:x,y:y} }
+
+@c_fn("pp_key")
+pub fn key_window(_obj:u64,_cmd:u64) -> bool { true }
+@c_fn("pp_first")
+pub fn accepts_first_mouse(_obj:u64,_cmd:u64,_event:u64) -> bool { true }
+@c_fn("pp_click")
+pub fn button_action(obj:u64,_cmd:u64,sender:u64) {
+    provide { UI } { set(obj,c"setTag:",get(sender,c"tag")) }
+}
+@c_fn("pp_resign")
+pub fn hide_panel(_obj:u64,_cmd:u64,notification:u64) {
+    provide { UI } { set(get(notification,c"object"),c"orderOut:",0) }
+}
+priv struct Host {
+    app:u64, panel:u64, status:u64, button:u64, target:u64,
+    surface:u64, atlas:u64, mode:u64, formatter:u64
+}
+priv fn bootstrap() -> Host needs { UI } {
+    let app = get(UI.cls(c"NSApplication"),c"sharedApplication")
+    let _ = arg(app,c"setActivationPolicy:",1)
+    call(app,c"finishLaunching")
+    let panel_cls = UI.subclass(UI.cls(c"NSPanel"),c"PPPanel",0)
+    assert UI.method(panel_cls,UI.sel(c"canBecomeKeyWindow"),UI.key().raw(),c"B@:")
+    UI.register(panel_cls)
+    let btn = UI.subclass(UI.cls(c"NSButton"),c"PPButton",0)
+    assert UI.method(btn,UI.sel(c"acceptsFirstMouse:"),UI.first().raw(),c"B@:@")
+    assert UI.method(btn,UI.sel(c"ppAction:"),UI.click().raw(),c"v@:@")
+    assert UI.method(btn,UI.sel(c"windowDidResignKey:"),UI.resign().raw(),c"v@:@")
+    UI.register(btn)
+    let target = get(btn,c"new")
+    let panel = UI.window(get(panel_cls,c"alloc"),UI.sel(c"initWithContentRect:styleMask:backing:defer:"),rect(0.0,0.0,352.0,200.0),128,2,false)
+    set(panel,c"setOpaque:",0)
+    set(panel,c"setBackgroundColor:",get(UI.cls(c"NSColor"),c"clearColor"))
+    set(panel,c"setHasShadow:",1)
+    set(panel,c"setLevel:",101)
+    set(panel,c"setReleasedWhenClosed:",0)
+    set(panel,c"setHidesOnDeactivate:",0)
+    set(panel,c"setCollectionBehavior:",257)
+    set(panel,c"setAcceptsMouseMovedEvents:",1)
+    set(panel,c"setDelegate:",target)
+    let surface = get(UI.cls(c"NSImageView"),c"new")
+    set(panel,c"setContentView:",surface)
+    let bar = get(UI.cls(c"NSStatusBar"),c"systemStatusBar")
+    let status = get(UI.float_arg(bar,UI.sel(c"statusItemWithLength:"),-1.0),c"retain")
+    let button = get(status,c"button")
+    let icon = resource("Status.png")
+    assert icon != 0
+    UI.set_size(icon,UI.sel(c"setSize:"),pair(22.0,16.0))
+    set(icon,c"setTemplate:",1)
+    set(button,c"setImage:",icon)
+    call(icon,c"release")
+    set(button,c"setToolTip:",ns("PortPulse — Local servers"))
+    set(button,c"setAccessibilityLabel:",ns("PortPulse"))
+    set(button,c"setTag:",1)
+    set(button,c"setTarget:",target)
+    set(button,c"setAction:",UI.sel(c"ppAction:"))
+    let atlas = resource("Harbor.png")
+    assert atlas != 0
+    UI.set_size(atlas,UI.sel(c"setSize:"),pair(768.0,628.0))
+    let fmt = get(UI.cls(c"NSDateFormatter"),c"new")
+    set(fmt,c"setDateFormat:",ns("d MMM yyyy, h:mm:ss a z"))
+    Host {app:app,panel:panel,status:status,button:button,target:target,surface:surface,atlas:atlas,
+        mode:get(ns("kCFRunLoopDefaultMode"),c"retain"),formatter:fmt}
+}

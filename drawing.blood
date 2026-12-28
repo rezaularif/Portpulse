@@ -1,0 +1,106 @@
+namespace portpulse
+
+priv struct Canvas {
+    image:u64, atlas:u64, height:f64, night:bool,
+    ink:u64, muted:u64, accent:u64, base:u64, rule:u64, footer:u64, head:u64
+}
+priv struct Hit { area:Rect, tag:u64, label:str }
+priv fn tint(night:bool, day:u64, dusk:u64) -> u64 { if night { dusk } else { day } }
+priv fn color(rgb:u64) -> u64 needs { UI } {
+    UI.color(UI.cls(c"NSColor"),UI.sel(c"colorWithSRGBRed:green:blue:alpha:"),
+        (rgb/65536).to_f64()/255.0,(rgb/256%256).to_f64()/255.0,(rgb%256).to_f64()/255.0,1.0)
+}
+priv fn canvas(h:Host,height:f64,night:bool) -> Canvas needs { UI } {
+    let image = UI.size(get(UI.cls(c"NSImage"),c"alloc"),UI.sel(c"initWithSize:"),pair(352.0,height))
+    call(image,c"lockFocus")
+    Canvas { image:image,atlas:h.atlas,height:height,night:night,
+        ink:tint(night,0x1b2745,0xf1f4ff),muted:tint(night,0x56647c,0xb9c5db),
+        accent:tint(night,0x295faf,0x99c6ff),base:tint(night,0xfffefa,0x1c202a),
+        rule:tint(night,0xe8e6e3,0x353c49),footer:tint(night,0xf6f5f2,0x252a36),
+        head:tint(night,0xd8f1ff,0x213250) }
+}
+priv fn flip(c:Canvas,r:Rect) -> Rect { rect(r.x,c.height-r.y-r.h,r.w,r.h) }
+priv fn path(c:Canvas,r:Rect,radius:f64) -> u64 needs { UI } {
+    UI.round(UI.cls(c"NSBezierPath"),UI.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"),flip(c,r),radius,radius)
+}
+priv fn box(c:Canvas,r:Rect,radius:f64,rgb:u64) needs { UI } {
+    call(color(rgb),c"setFill")
+    call(path(c,r,radius),c"fill")
+}
+priv fn attributes(size:f64,weight:f64,rgb:u64) -> u64 needs { UI } {
+    let d = get(UI.cls(c"NSMutableDictionary"),c"dictionary")
+    let f = UI.font(UI.cls(c"NSFont"),UI.sel(c"systemFontOfSize:weight:"),size,weight)
+    UI.two(d,UI.sel(c"setObject:forKey:"),f,ns("NSFont"))
+    UI.two(d,UI.sel(c"setObject:forKey:"),color(rgb),ns("NSColor"))
+    d
+}
+priv fn width_of(s:u64,d:u64) -> f64 needs { UI } {
+    UI.measure(s,UI.sel(c"sizeWithAttributes:"),d).x
+}
+priv fn label(c:Canvas,value:str,x:f64,y:f64,limit:f64,size:f64,weight:f64,rgb:u64) -> f64 needs { UI } {
+    let d = attributes(size,weight,rgb)
+    let obj = ns(value)
+    let w = width_of(obj,d)
+    if w > limit {
+        let len = get(obj,c"length")
+        let lo:u64 = 0
+        let hi = len
+        while lo+1 < hi {
+            let mid = (lo+hi)/2
+            let sub = arg(obj,c"substringToIndex:",mid)
+            if width_of(sub,d)+size <= limit { lo=mid } else { hi=mid }
+        }
+        obj = arg(arg(obj,c"substringToIndex:",lo),c"stringByAppendingString:",ns("…"))
+        w = width_of(obj,d)
+    }
+    let height = UI.measure(obj,UI.sel(c"sizeWithAttributes:"),d).y
+    UI.text(obj,UI.sel(c"drawAtPoint:withAttributes:"),pair(x,c.height-y-height),d)
+    w
+}
+priv fn text(c:Canvas,s:str,x:f64,y:f64,w:f64,size:f64,weight:f64,rgb:u64) needs { UI } {
+    let _ = label(c,s,x,y,w,size,weight,rgb)
+}
+priv fn sprite(c:Canvas,x:f64,y:f64,w:f64,h:f64,r:Rect) needs { UI } {
+    UI.paint(c.atlas,UI.sel(c"drawInRect:fromRect:operation:fraction:"),flip(c,r),rect(x,628.0-y-h,w,h),2,1.0)
+}
+priv fn symbol(c:Canvas,index:u64,x:f64,y:f64,size:f64) needs { UI } {
+    sprite(c,4.0+index.to_f64()*32.0,if c.night { 468.0 } else { 436.0 },24.0,24.0,rect(x,y,size,size))
+}
+priv fn mascot(c:Canvas,id:u64,step:u64,x:f64,y:f64) needs { UI } {
+    let top = if id < 4 { id*44 } else { 496+(id-4)*44 }
+    sprite(c,(step%16*48+4).to_f64(),(top+2).to_f64(),40.0,40.0,rect(x,y,40.0,40.0))
+}
+priv fn add(mut hits:Vec<Hit>,tag:u64,label:str,x:f64,y:f64,w:f64,h:f64) {
+    hits.push(Hit {tag:tag,label:label.clone(),area:rect(x,y,w,h)})
+}
+priv fn sync_buttons(h:Host,hits:Vec<Hit>,height:f64) needs { UI } {
+    let subs = get(h.surface,c"subviews")
+    let n = get(subs,c"count")
+    for j in 0..n { call(arg(subs,c"objectAtIndex:",n-1-j),c"removeFromSuperview") }
+    for hit in hits {
+        let control = get(UI.cls(c"PPButton"),c"new")
+        let r=hit.area
+        UI.frame(control,UI.sel(c"setFrame:"),rect(r.x,height-r.y-r.h,r.w,r.h))
+        set(control,c"setTitle:",ns(""))
+        set(control,c"setBordered:",0)
+        set(control,c"setTransparent:",1)
+        set(control,c"setToolTip:",ns(hit.label))
+        set(control,c"setAccessibilityLabel:",ns(hit.label))
+        set(control,c"setTarget:",h.target)
+        set(control,c"setTag:",hit.tag)
+        set(control,c"setAction:",UI.sel(c"ppAction:"))
+        set(h.surface,c"addSubview:",control)
+        call(control,c"release")
+    }
+}
+priv fn position(h:Host,height:f64) -> f64 needs { UI } {
+    let anchor = get(h.button,c"window")
+    let bar = UI.rect(anchor,UI.sel(c"frame"))
+    let screen = get(anchor,c"screen")
+    let safe = UI.rect(if screen==0 { get(UI.cls(c"NSScreen"),c"mainScreen") } else { screen },UI.sel(c"visibleFrame"))
+    let cx=bar.x+bar.w*0.5
+    let x=std.num.clamp(cx-176.0,safe.x+6.0,safe.x+safe.w-358.0)
+    let top=std.num.min(bar.y,safe.y+safe.h)
+    UI.place(h.panel,UI.sel(c"setFrame:display:"),rect(x,top-height-2.0,352.0,height),true)
+    std.num.clamp(cx-x,24.0,328.0)
+}

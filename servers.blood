@@ -1,0 +1,243 @@
+namespace portpulse
+
+@derive(std.Json, Copy)
+priv struct Settings {
+    all: bool = false
+    sendoff: bool = true
+    motion: bool = true
+    interval: u64 = 1
+    theme: u64 = 0
+}
+
+@derive(std.Json)
+priv struct Origin {
+    executable: str = ""
+    parent: str = ""
+    ancestor: str = ""
+    script: str = ""
+}
+
+@derive(std.Json)
+priv struct Server {
+    origin: Origin = Origin {}
+    folder: str = ""
+    binding: str = ""
+    id: str
+    name: str
+    pid: str
+    command: str
+    ports: str
+    address: str
+    start: u64
+    port: u64
+}
+
+priv struct Listener {
+    pid: u64 = 0
+    command: str = ""
+    user_ok: bool = false
+    ports: Vec<u64> = []
+    bindings: Map<u64, str> = Map.new()
+    hosts: Map<u64, str> = Map.new()
+}
+
+priv fn number(s: str) -> u64 {
+    std.num.parse_u64(s) ?? 0
+}
+
+priv fn developer(command: str, folder: str) -> bool {
+    let runtime = std.text.ascii_lower_str(command)
+    let common: Vec<str> = ["node","nodejs","bun","deno","ruby","java","php","rails","go",
+        "uvicorn","gunicorn","puma","cargo","vite","hugo","dotnet","elixir","beam.smp",
+        "postgres","mysqld","redis-server","mongod","nginx","caddy","httpd","flask",
+        "ollama","tsx","mix","dart","llama","python"]
+    common.contains(runtime) || runtime.starts_with("python3") || runtime.starts_with("next-server") ||
+        (!folder.is_empty() && std.text.ascii_lower_str(folder) == runtime)
+}
+
+priv fn add_socket(mut p: Listener, value: str) {
+    let parts = value.split(":")
+    if parts.len() < 2 { return }
+    let tail = parts[parts.len()-1]
+    let port = number(tail)
+    if port == 0 || port > 65535 { return }
+    let host = value[..value.len()-tail.len()-1]
+    let local = host == "*" || host == "127.0.0.1" || host == "[::1]" || host == "0.0.0.0" || host == "[::]"
+    if !p.ports.contains(port) { p.ports.push(port) }
+    let previous = p.bindings.get(port) ?? ""
+    if previous.is_empty() {
+        p.bindings.insert(port, value.clone())
+    } else if !previous.split(", ").contains(value) {
+        p.bindings.insert(port, "$previous, $value")
+    }
+    if local || !p.hosts.contains(port) {
+        p.hosts.insert(port, if local { "localhost" } else { host.clone() })
+    }
+}
+
+priv fn service_name(command: str, script: str, dir: str, dev: bool) -> str {
+    if !script.is_empty() {
+        let path = script.split("/")
+        let package: str = ""
+        for i in 0..path.len() {
+            if path[i] == "node_modules" && i+1 < path.len() {
+                let j = if path[i+1].starts_with("@") { i+2 } else { i+1 }
+                if j < path.len() && !path[j].starts_with(".") { package = path[j].clone() }
+            }
+        }
+        if !package.is_empty() { return package }
+        return path[path.len()-1].clone()
+    }
+    let parts = dir.split("/")
+    let leaf = if parts.is_empty() { "" } else { parts[parts.len()-1].clone() }
+    if dev && leaf.len() > 1 && leaf != "bin" && leaf != "MacOS" && leaf != "tmp" &&
+        !dir.contains("/Library/") && !dir.ends_with("/Users/$leaf") { return leaf }
+    command.clone()
+}
+
+priv fn finish(mut p: Listener, mut rows: Vec<Server>, all: bool) needs { Mac } {
+    if !p.user_ok || p.pid <= 1 || p.ports.is_empty() || p.command.is_empty() { return }
+    let start = birth(p.pid)
+    if start == 0 { return }
+    let dir = folder(p.pid)
+    let parts = dir.split("/")
+    let leaf = if parts.is_empty() { "" } else { parts[parts.len()-1].clone() }
+    let dev = developer(p.command, leaf) && !dir.contains(".app/")
+    if !dev && !all { return }
+    let node = p.command == "node" || p.command == "nodejs"
+    let origin = metadata(p.pid, node)
+    if birth(p.pid) != start { return }
+    let name = service_name(p.command, origin.script, dir, dev)
+    p.ports.sort()
+    let port_list: str = ""
+    for port in p.ports {
+        if !port_list.is_empty() { port_list.push(", ") }
+        port_list.push("$port")
+    }
+    for port in p.ports {
+        let host = p.hosts.get(port) ?? "localhost"
+        let address = "$host:$port"
+        rows.push(Server {
+            id: std.json.encode<Vec<str>>(["${p.pid}", "$start", "$port", port_list.clone(), p.command.clone(), name.clone(), host.clone(), dir.clone(), origin.script.clone(), origin.executable.clone(), origin.ancestor.clone(), origin.parent.clone(), p.bindings.get(port) ?? ""])
+            folder: dir.clone(), origin: origin.clone(), binding: p.bindings.get(port) ?? "",
+            name: name.clone(), pid: "${p.pid}", command: p.command.clone()
+            ports: port_list.clone(), address: address.clone()
+            start: start, port: port
+        })
+    }
+}
+
+test "duplicate stacks and IPv6 share the listener port" {
+    let p = Listener {}
+    add_socket(mut p, "127.0.0.1:8080")
+    add_socket(mut p, "[::1]:8080")
+    add_socket(mut p, "*:65536")
+    assert p.ports.len() == 1
+    assert p.ports[0] == 8080
+    assert (p.bindings.get(8080) ?? "") == "127.0.0.1:8080, [::1]:8080"
+}
+
+
+priv fn valid_delay(value: u64) -> bool {
+    value == 1 || value == 2 || value == 5 || value == 10
+}
+
+// Native button tags 10–17 belong to the settings view.
+priv fn change_setting(mut prefs:Settings,tag:u64) {
+    if tag==10 { prefs=Settings {} }
+    if tag==11 { prefs.interval=match prefs.interval { 1=>2, 2=>5, 5=>10, _=>1 } }
+    if tag==12 { prefs.all = !prefs.all }
+    if tag==13 { prefs.sendoff = !prefs.sendoff }
+    if tag==14 { prefs.motion = !prefs.motion }
+    if tag>=15 && tag<=17 { prefs.theme=tag-15 }
+}
+
+priv fn process_key(row: Server) -> str {
+    "${row.pid}/${row.start}"
+}
+
+test "settings honor the supported intervals and reset" {
+    let prefs = Settings {}
+    assert prefs.theme == 0
+    change_setting(mut prefs,17)
+    change_setting(mut prefs,18)
+    assert prefs.theme==2
+    for i in 0..4 {
+        change_setting(mut prefs,11)
+        assert valid_delay(prefs.interval)
+        if i==1 { assert prefs.interval==5 }
+    }
+    change_setting(mut prefs,13)
+    assert !prefs.sendoff
+    change_setting(mut prefs,10)
+    assert prefs.interval==1 && prefs.sendoff && prefs.theme==0
+}
+
+test "elapsed time uses process microseconds and avoids negative ages" {
+    assert up(100,10)==""
+    assert up(100,30000100)=="Up <1m"
+    assert up(100,3660000100)=="Up 1h 1m"
+}
+
+test "port parsing keeps a bound address and ignores invalid sockets" {
+    let p = Listener {}
+    add_socket(mut p, "[2001:db8::9]:8080")
+    add_socket(mut p, "127.0.0.1:0")
+    add_socket(mut p, "no port")
+    assert p.ports.len() == 1
+    assert (p.hosts.get(8080) ?? "") == "[2001:db8::9]"
+    add_socket(mut p, "*:8080")
+    assert (p.hosts.get(8080) ?? "") == "localhost"
+}
+
+test "all ports on a process share a stop key until its PID is reused" {
+    let row = Server {
+        id: "one", pid: "123", name: "demo", command: "node", ports: "80, 443",
+        address: "localhost:80", start: 10, port: 80
+    }
+    let first = process_key(row)
+    row.id = "two"
+    row.port = 443
+    assert first == process_key(row)
+    row.start = 11
+    assert first != process_key(row)
+}
+
+test "prefer a Node package or script to an inherited directory" {
+    assert service_name("node", "/opt/node_modules/@scope/example/dist/tool-server.cjs", "/tmp/c", true) == "example"
+    assert service_name("node", "/src/api.js", "/tmp/c", true) == "api.js"
+    assert service_name("node", "", "/tmp/c", true) == "node"
+    assert service_name("Python", "", "/tmp/fruit-shop", true) == "fruit-shop"
+}
+
+test "opening legacy settings keeps preferences and follows the system" {
+    let prefs=std.json.decode<Settings>("{\"all\":true,\"askAlways\":true,\"motion\":false,\"interval\":5}") ?? Settings {}
+    assert prefs.all && prefs.sendoff && !prefs.motion && prefs.interval==5 && prefs.theme==0
+}
+
+test "scanner returns listening endpoints from real user-owned processes" {
+    provide { Mac } {
+        let result=scan(true)
+        assert result.is_some()
+        let rows=result ?? []
+        for row in rows { assert row.start>0 && row.port>0 && !row.binding.is_empty() }
+    }
+}
+
+test "seven mascots fill the pool before repeating and survive refresh" {
+    provide { Mac } {
+        let rows:Vec<Server>=[]
+        for i in 0..14 {
+            rows.push(Server {id:"$i",name:"test",command:"node",pid:"32",ports:"$i",address:"localhost:$i",start:42,port:i})
+        }
+        let art=distribute(rows,Map.new())
+        let again=distribute(rows,art)
+        let first:Vec<u64>=[]
+        for i in 0..14 {
+            let k=art_key(rows[i])
+            let id=art.get(k) ?? 9
+            assert id<7 && (again.get(k) ?? 9)==id
+            if i<7 { assert !first.contains(id); first.push(id) }
+        }
+    }
+}

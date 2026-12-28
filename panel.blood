@@ -1,0 +1,298 @@
+namespace portpulse
+priv fn pointer(mut s:State,h:Host,ev:u64,kind:u64) -> bool needs { UI } {
+    let p=UI.pair(ev,UI.sel(c"locationInWindow"))
+    let y=UI.rect(h.panel,UI.sel(c"frame")).h-p.y
+    let range=std.num.max(0.0,s.extent-s.viewport)
+    if kind==22 && range>0.0 {
+        let precise=get(ev,c"hasPreciseScrollingDeltas")%256!=0
+        let delta=UI.dbl(ev,UI.sel(c"scrollingDeltaY"))
+        s.offset=std.num.clamp(s.offset-delta*(if precise {1.0} else {21.0}),0.0,range)
+        s.hover=0
+        invalidate(mut s)
+        return true
+    }
+    if kind==1 && range>0.0 && p.x>=340.0 && y>62.0 && y<62.0+s.viewport {
+        let track=s.viewport-14.0
+        let thumb=std.num.max(24.0,track*s.viewport/s.extent)
+        let pos=69.0+s.offset*(track-thumb)/range
+        s.grip=if y>=pos && y<pos+thumb { y-pos } else { thumb/2.0 }
+    }
+    if s.grip>=0.0 {
+        if kind==2 { s.grip= -1.0; return true }
+        let track=s.viewport-14.0
+        let thumb=std.num.max(24.0,track*s.viewport/s.extent)
+        s.offset=std.num.clamp((y-69.0-s.grip)*range/(track-thumb),0.0,range)
+        invalidate(mut s)
+        return true
+    }
+    if kind==5 {
+        let active:u64=0
+        for hit in s.hits {
+            let r=hit.area
+            if p.x>=r.x && p.x<r.x+r.w && y>=r.y && y<r.y+r.h { active=hit.tag; break }
+        }
+        if active!=s.hover {
+            s.hover=active
+            s.hover_at=now()
+            s.dirty=true
+        }
+    }
+    false
+}
+priv fn up(start:u64,current:u64) -> str {
+    if start==0 || current<start { return "" }
+    let m=(current-start)/60000000
+    if m==0 { return "Up <1m" }
+    if m<60 { return "Up ${m}m" }
+    if m<1440 { return "Up ${m/60}h ${m%60}m" }
+    "Up ${m/1440}d ${m/60%24}h"
+}
+priv fn header(c:Canvas,s:State,t:u64) needs { UI } {
+    for i in 0..10 {
+        let w=i.to_f64()+1.0
+        box(c,rect(s.tip-w,w,2.0*w,1.0),0.0,c.head)
+    }
+    let outer=path(c,rect(0.0,10.0,352.0,c.height-10.0),18.0)
+    call(outer,c"addClip")
+    box(c,rect(0.0,10.0,352.0,c.height-10.0),0.0,c.base)
+    box(c,rect(0.0,10.0,352.0,52.0),0.0,c.head)
+    let f=if s.animate && t>=s.opened && t-s.opened<880 { (t-s.opened)/55 } else { 0 }
+    call(UI.cls(c"NSGraphicsContext"),c"saveGraphicsState")
+    call(path(c,rect(212.0,10.0,140.0,51.0),0.0),c"addClip")
+    sprite(c,18.0+(f%4).to_f64()*192.0,179.0+(f/4).to_f64()*64.0,156.0,58.0,rect(196.0,8.0,156.0,58.0))
+    call(UI.cls(c"NSGraphicsContext"),c"restoreGraphicsState")
+    box(c,rect(0.0,61.0,352.0,1.0),0.0,tint(c.night,0xcfe3ef,0x3a4860))
+    let title=if s.page=="settings" { "Settings" } else if s.page=="details" { "Details" } else { "PortPulse" }
+    let x=30.0+label(c,title,16.0,24.0,108.0,18.0,0.62,c.ink)
+    box(c,rect(x,32.0,7.0,7.0),3.5,if s.error {0xe59145} else {tint(c.night,0x08ad71,0x45dc9c)})
+    text(c,if s.error { "Scan failed" } else { "${s.rows.len()} running" },x+13.0,28.0,95.0,12.0,0.24,c.muted)
+}
+priv fn foot(c:Canvas,s:State,mut hits:Vec<Hit>) needs { UI } {
+    let y=c.height-40.0
+    box(c,rect(0.0,y,352.0,40.0),0.0,c.footer)
+    box(c,rect(0.0,y,352.0,1.0),0.0,c.rule)
+    if s.page!="list" {
+        symbol(c,8,16.0,y+12.0,16.0)
+        text(c,"Back to servers",39.0,y+12.0,120.0,13.0,0.23,c.accent)
+        add(mut hits,3,"Back to servers",7.0,y,145.0,40.0)
+        if s.page=="settings" {
+            text(c,"v${s.version}",171.0,y+13.0,50.0,11.5,0.14,c.muted)
+            text(c,"Reset defaults",248.0,y+12.0,96.0,12.0,0.21,c.muted)
+            add(mut hits,10,"Reset defaults",236.0,y,112.0,40.0)
+        }
+        return
+    }
+    if s.hover==2 { box(c,rect(8.0,y+5.0,93.0,30.0),7.0,c.rule) }
+    if s.hover==4 { box(c,rect(203.0,y+5.0,34.0,30.0),7.0,c.rule) }
+    if s.hover==5 { box(c,rect(262.0,y+5.0,82.0,30.0),7.0,c.rule) }
+    symbol(c,5,16.0,y+11.0,18.0)
+    text(c,"Settings",41.0,y+12.0,70.0,13.0,0.23,c.muted)
+    symbol(c,6,211.0,y+11.0,18.0)
+    box(c,rect(250.0,y+12.0,1.0,16.0),0.0,tint(c.night,0xd8d9df,0x505665))
+    symbol(c,7,275.0,y+11.0,18.0)
+    text(c,"Quit",300.0,y+12.0,45.0,13.0,0.23,c.muted)
+    add(mut hits,2,"Settings",6.0,y,101.0,40.0)
+    add(mut hits,4,"Refresh now (⌘R)",197.0,y,46.0,40.0)
+    add(mut hits,5,"Quit PortPulse",261.0,y,86.0,40.0)
+}
+priv fn preferences(c:Canvas,s:State,mut hits:Vec<Hit>,dx:f64) needs { UI } {
+    let titles:Vec<str>=["Refresh interval","Show all processes","Animate on stop","Animate icons","Appearance"]
+    let hints:Vec<str>=["Check for running servers","Include apps and services","Let the mascot run away","Play pixel animations on hover"]
+    let checks:Vec<bool>=[false,s.prefs.all,s.prefs.sendoff,s.prefs.motion]
+    for i in 0..5 {
+        let y=64.0+i.to_f64()*58.0
+        if i>0 { box(c,rect(16.0,y,320.0,1.0),0.0,c.rule) }
+        symbol(c,i,21.0+dx,y+16.0,24.0)
+        text(c,titles[i],62.0+dx,y+if i==4 {17.0} else {10.0},232.0,14.0,0.32,c.ink)
+        if i==4 { continue }
+        text(c,hints[i],62.0+dx,y+31.0,232.0,12.0,0.0,c.muted)
+        if i==0 {
+            box(c,rect(272.0,y+16.0,64.0,26.0),7.0,c.rule)
+            box(c,rect(273.0,y+17.0,62.0,24.0),6.0,tint(c.night,0xffffff,0x454f62))
+            text(c,"${s.prefs.interval} sec",280.0,y+21.0,40.0,12.0,0.22,c.ink)
+            text(c,"↻",317.0,y+20.0,16.0,13.0,0.2,c.muted)
+            add(mut hits,11,"Change refresh interval · ${s.prefs.interval} seconds",10.0,y,332.0,58.0)
+        } else {
+            let on=checks[i]
+            let fill=if on {0x3478ed} else {tint(c.night,0xd9dce2,0x464e5e)}
+            box(c,rect(302.0,y+19.0,34.0,20.0),10.0,fill)
+            box(c,rect(if on {318.0} else {304.0},y+21.0,16.0,16.0),8.0,0xffffff)
+            add(mut hits,11+i,"${titles[i]} · ${if on { "On" } else { "Off" }}",10.0,y,332.0,58.0)
+        }
+    }
+    let options:Vec<str>=["System","Light","Dark"]
+    box(c,rect(166.0,308.0,170.0,28.0),8.0,tint(c.night,0xececf1,0x383e4b))
+    for i in 0..3 {
+        let x=if i==0 {168.0} else { 231.0+(i-1).to_f64()*52.0 }
+        let w=if i==0 {62.0} else {51.0}
+        if i==s.prefs.theme { box(c,rect(x,310.0,w,24.0),6.0,tint(c.night,0xffffff,0x505b70)) }
+        text(c,options[i],x+10.0,314.0,w-12.0,12.0,0.23,c.ink)
+        add(mut hits,15+i,"Appearance · ${options[i]}",x,306.0,w,32.0)
+    }
+}
+priv fn stop_button(c:Canvas,x:f64,y:f64,hover:bool,busy:bool) needs { UI } {
+    let edge=tint(c.night,0xffc8c3,0x75424d)
+    let bg=if hover { tint(c.night,0xffdfdb,0x65303b) } else { tint(c.night,0xffefed,0x44282f) }
+    box(c,rect(x,y,64.0,27.0),8.0,edge)
+    box(c,rect(x+1.0,y+1.0,62.0,25.0),7.0,bg)
+    if !busy { symbol(c,10,x+9.0,y+7.0,13.0) }
+    text(c,if busy { "Stopping…" } else { "Stop" },x+if busy { 4.0 } else { 27.0 },y+6.0,if busy {57.0} else {35.0},if busy {10.5} else {12.0},0.31,tint(c.night,0xc9373d,0xff9ca3))
+}
+priv fn rows_view(c:Canvas,s:State,mut hits:Vec<Hit>,dx:f64,t:u64) needs { UI } {
+    let count=s.rows.len()+leaving(s)
+    if count==0 {
+        mascot(c,2,0,156.0,76.0)
+        text(c,if s.error {"Couldn’t check ports"} else {"All quiet in the harbor"},93.0,122.0,232.0,15.0,0.34,c.ink)
+        text(c,if s.error {"Refresh to check again."} else if s.prefs.all {"No TCP servers under your account."} else {"Start a server or show all processes in Settings."},38.0,148.0,305.0,12.0,0.0,c.muted)
+        return
+    }
+    let clock=wall()
+    let rh=if count>5 {52.0} else {60.0}
+    let i:u64=0
+    let shown:Vec<str>=[]
+    for slot in 0..count {
+        let y=64.0+rh*slot.to_f64()-s.offset
+        let ghost=for e in s.exits {
+            if e.began==0 || shown.contains(e.key) { continue }
+            if slot>=e.slot || i==s.rows.len() {
+                if slot>0 { box(c,rect(16.0,y,320.0,1.0),0.0,c.rule) }
+                stopped(c,e,y+rh/2.0)
+                shown.push(e.key.clone())
+                break true
+            }
+        } else { false }
+        if ghost { continue }
+        let index=i
+        i+=1
+        let low=std.num.max(y,62.0)
+        let high=std.num.min(y+rh,62.0+s.viewport)
+        if low>=high { continue }
+        let row=s.rows[index]
+        let tag=100+index*3
+        let active=s.hover>=tag && s.hover<=tag+2
+        let phase=if active && s.animate && t>=s.hover_at && t-s.hover_at<640 { (t-s.hover_at)/40 } else {0}
+        if slot>0 {box(c,rect(16.0,y,320.0,1.0),0.0,c.rule)}
+        let mid=y+rh/2.0
+        mascot(c,s.art.get(art_key(row)) ?? 0,phase,12.0+dx,mid-20.0)
+        let port=":${row.port}"
+        let pw=if port.len()==6 {65.0} else {59.0}
+        let name_w=label(c,row.name,60.0+dx,mid-19.0,194.0-pw,14.0,0.36,if s.hover==tag {c.accent} else {c.ink})
+        let px=67.0+name_w
+        box(c,rect(px,mid-20.0,pw,19.0),5.0,if s.hover==tag+1 {tint(c.night,0xdceaff,0x344d74)} else {tint(c.night,0xedf3fe,0x253b5c)})
+        text(c,port,px+5.0,mid-18.0,pw-17.0,12.0,0.3,c.accent)
+        symbol(c,9,px+pw-15.0,mid-16.0,11.0)
+        let runtime=if row.command=="node" {"Node.js"} else {row.command.clone()}
+        let meta="  ·  PID ${row.pid}  ·  ${up(row.start,clock)}"
+        let mw=width_of(ns(meta),attributes(11.5,0.08,c.muted))
+        let rw=label(c,runtime,60.0+dx,mid+3.0,201.0-mw,11.5,0.08,c.muted)
+        text(c,meta,60.0+dx+rw,mid+3.0,mw+1.0,11.5,0.08,c.muted)
+        let busy=s.pending.contains(process_key(row))
+        stop_button(c,270.0,mid-13.0,s.hover==tag+2,busy)
+        let line=std.num.clamp(mid,low,high)
+        add(mut hits,tag,"Details · ${row.name} · ${row.binding}",7.0,low,px-8.0,high-low)
+        if low<line { add(mut hits,tag+1,"Open ${row.address}",px,low,pw,line-low) }
+        if high>line { add(mut hits,tag,"Started process · ${row.command} · PID ${row.pid}",px,line,266.0-px,high-line) }
+        let start=std.num.max(low,mid-16.0)
+        let end=std.num.min(high,mid+16.0)
+        if !busy && end>start { add(mut hits,tag+2,"Stop ${row.name} · PID ${row.pid}",268.0,start,69.0,end-start) }
+    }
+}
+
+priv struct Line { key:str, value:str, first:bool }
+priv fn field(mut lines:Vec<Line>,key:str,value:str) needs { UI } {
+    let attrs=attributes(12.0,0.14,0)
+    let from:u64=0
+    while from<value.len() {
+        let end=std.text.floor_char_boundary(value,std.num.min(from+45,value.len()))
+        while end>from && width_of(ns(value[from..end].clone()),attrs)>221.0 {
+            end=std.text.floor_char_boundary(value,end-1)
+        }
+        if end==from { break }
+        lines.push(Line {key:if from==0 { key.clone() } else { "" },value:value[from..end].clone(),first:from==0})
+        from=end
+    }
+}
+priv fn detail_lines(row:Server,h:Host) -> Vec<Line> needs { UI } {
+    let lines:Vec<Line>=[]
+    let date=UI.float_arg(UI.cls(c"NSDate"),UI.sel(c"dateWithTimeIntervalSince1970:"),row.start.to_f64()/1000000.0)
+    field(mut lines,"Listening on",row.binding)
+    if row.ports.contains(",") { field(mut lines,"All ports",row.ports) }
+    field(mut lines,"Started",string_of(arg(h.formatter,c"stringFromDate:",date)))
+    field(mut lines,"Parent",row.origin.parent)
+    field(mut lines,"Parent app",row.origin.ancestor)
+    field(mut lines,"Script",row.origin.script)
+    field(mut lines,"Folder",row.folder)
+    field(mut lines,"Executable",row.origin.executable)
+    move lines
+}
+priv fn draw(mut s:State,h:Host,t:u64) needs { UI } {
+    let n=s.rows.len()+leaving(s)
+    let idx=index_of(s.rows,s.selected) ?? 0
+    let lines:Vec<Line>=[]
+    let content=if n==0 { 122.0 } else { 4.0+n.to_f64()*(if n>5 {52.0} else {60.0}) }
+    if s.page=="settings" { content=288.0 }
+    if s.page=="ask" || s.page=="leaving" { content=187.0 }
+    if s.page=="details" {
+        lines=detail_lines(s.rows[idx],h)
+        content=67.0
+        for line in lines { content+=if line.first {31.0} else {16.0} }
+    }
+    s.extent=content
+    s.viewport=std.num.min(content,316.0)
+    s.offset=std.num.clamp(s.offset,0.0,s.extent-s.viewport)
+    let height=102.0+s.viewport
+    if s.rebuild { s.tip=position(h,height) }
+    let c=canvas(h,height,s.night)
+    let hits:Vec<Hit>=[]
+    header(c,s,t)
+    let ctx=UI.cls(c"NSGraphicsContext")
+    call(ctx,c"saveGraphicsState")
+    call(path(c,rect(0.0,62.0,352.0,s.viewport+if s.page=="ask" || s.page=="leaving" {40.0} else {0.0}),0.0),c"addClip")
+    let elapsed=if t>s.changed {t-s.changed} else {0}
+    let f=if !s.animate || elapsed>=180 {0.0} else {1.0-elapsed.to_f64()/180.0}
+    let dx=f*f*f*(if s.page=="list" {-7.0} else {7.0})
+    if s.page=="settings" { preferences(c,s,mut hits,dx) }
+    else if s.page=="list" { rows_view(c,s,mut hits,dx,t) }
+    else if s.page=="ask" || s.page=="leaving" {
+        confirmation(c,s,idx,t,mut hits)
+    } else {
+        let row=s.rows[idx]
+        let y=62.0-s.offset
+        mascot(c,s.art.get(art_key(row)) ?? 0,0,16.0+dx,y+10.0)
+        text(c,row.name,64.0+dx,y+11.0,262.0,15.0,0.34,c.ink)
+        text(c,"${row.command}  ·  PID ${row.pid}",64.0+dx,y+32.0,262.0,12.0,0.1,c.muted)
+        y+=55.0
+        for line in lines {
+            if line.first {
+                y+=6.0
+                box(c,rect(18.0,y,316.0,1.0),0.0,c.rule)
+                y+=9.0
+                text(c,line.key,18.0+dx,y,87.0,12.0,0.0,c.muted)
+            }
+            text(c,line.value,109.0+dx,y,224.0,12.0,0.14,c.ink)
+            y+=16.0
+        }
+    }
+    call(ctx,c"restoreGraphicsState")
+    if content>s.viewport {
+        let track=s.viewport-14.0
+        let thumb=std.num.max(24.0,track*s.viewport/content)
+        box(c,rect(342.0,69.0,5.0,track),2.5,c.rule)
+        box(c,rect(342.0,69.0+s.offset*(track-thumb)/(content-s.viewport),5.0,thumb),2.5,tint(c.night,0xa5a8b0,0x76859f))
+    }
+    if s.page!="ask" && s.page!="leaving" { foot(c,s,mut hits) }
+    if s.expires>t {
+        box(c,rect(16.0,height-77.0,320.0,34.0),9.0,0x344768)
+        text(c,s.message,28.0,height-68.0,296.0,13.0,0.2,0xffffff)
+    }
+    call(c.image,c"unlockFocus")
+    set(h.surface,c"setImage:",c.image)
+    call(c.image,c"release")
+    if s.rebuild {
+        sync_buttons(h,hits,height)
+        s.hits=move hits
+        call(h.panel,c"invalidateShadow")
+    }
+    s.rebuild=false
+    s.dirty=false
+}
