@@ -62,7 +62,11 @@ priv fn add_socket(mut p: Listener, value: str) {
     let port = number(tail)
     if port == 0 || port > 65535 { return }
     let host = value[..value.len()-tail.len()-1]
-    let local = host == "*" || host == "127.0.0.1" || host == "[::1]" || host == "0.0.0.0" || host == "[::]"
+    // DNS resolution of localhost can select a different listener on the
+    // same port. Use a literal address, preserving the binding's family.
+    let endpoint = if host == "0.0.0.0" || host == "*" { "127.0.0.1" }
+        else if host == "[::]" { "[::1]" } else { host.clone() }
+    let local = endpoint == "127.0.0.1" || endpoint == "[::1]"
     if !p.ports.contains(port) { p.ports.push(port) }
     let previous = p.bindings.get(port) ?? ""
     if previous.is_empty() {
@@ -71,7 +75,7 @@ priv fn add_socket(mut p: Listener, value: str) {
         p.bindings.insert(port, "$previous, $value")
     }
     if local || !p.hosts.contains(port) {
-        p.hosts.insert(port, if local { "localhost" } else { host.clone() })
+        p.hosts.insert(port,endpoint)
     }
 }
 
@@ -115,7 +119,7 @@ priv fn finish(mut p: Listener, mut rows: Vec<Server>, all: bool) needs { Mac } 
         port_list.push("$port")
     }
     for port in p.ports {
-        let host = p.hosts.get(port) ?? "localhost"
+        let .Some(host) = p.hosts.lookup(port) else { continue }
         let address = "$host:$port"
         rows.push(Server {
             id: std.json.encode<Vec<str>>(["${p.pid}", "$start", "$port", port_list.clone(), p.command.clone(), name.clone(), host.clone(), dir.clone(), origin.script.clone(), origin.executable.clone(), origin.ancestor.clone(), origin.parent.clone(), p.bindings.get(port) ?? ""])
@@ -187,7 +191,7 @@ test "port parsing keeps a bound address and ignores invalid sockets" {
     assert p.ports.len() == 1
     assert (p.hosts.get(8080) ?? "") == "[2001:db8::9]"
     add_socket(mut p, "*:8080")
-    assert (p.hosts.get(8080) ?? "") == "localhost"
+    assert (p.hosts.get(8080) ?? "") == "127.0.0.1"
 }
 
 test "all ports on a process share a stop key until its PID is reused" {
@@ -239,5 +243,18 @@ test "seven mascots fill the pool before repeating and survive refresh" {
             assert id<7 && (again.get(k) ?? 9)==id
             if i<7 { assert !first.contains(id); first.push(id) }
         }
+    }
+}
+
+test "same port on separate IPv4 and IPv6 processes keeps distinct URLs" {
+    let v4=Listener {}
+    let v6=Listener {}
+    add_socket(mut v4,"127.0.0.1:8080")
+    add_socket(mut v6,"[::1]:8080")
+    add_socket(mut v4,"0.0.0.0:8081")
+    add_socket(mut v6,"[::]:8081")
+    for port in 8080..8082 {
+        assert (v4.hosts.get(port) ?? "")=="127.0.0.1"
+        assert (v6.hosts.get(port) ?? "")=="[::1]"
     }
 }
