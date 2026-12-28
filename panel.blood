@@ -47,6 +47,30 @@ priv fn up(start:u64,current:u64) -> str {
     if m<1440 { return "Up ${m/60}h ${m%60}m" }
     "Up ${m/1440}d ${m/60%24}h"
 }
+// Keep the whale, clouds and stars at their original scale. Taper only the
+// wake, using the same pixel columns for every pose so the edge never jumps.
+priv fn harbor(c:Canvas,f:u64) needs { UI } {
+    let sx=18.0+(f%4).to_f64()*192.0
+    let sy=179.0+(f/4).to_f64()*64.0
+    let ctx=UI.cls(c"NSGraphicsContext")
+    call(ctx,c"saveGraphicsState")
+    call(path(c,rect(196.0,10.0,156.0,51.0),0.0),c"addClip")
+    let paint=UI.sel(c"drawInRect:fromRect:operation:fraction:")
+    // Fade in across 52 points. The stepped upper contour leads into the
+    // first crest below the running count, clear of the label's baseline.
+    for i in 0..26 {
+        let x=i.to_f64()*2.0
+        let u=(x+1.0)/52.0
+        let alpha=u*u*(3.0-2.0*u)
+        let top=if i<17 { 59.0-(i/3).to_f64() } else if i<21 { 53.0-(i-17).to_f64() } else { 8.0 }
+        let height=61.0-top
+        UI.paint(c.atlas,paint,flip(c,rect(196.0+x,top,2.0,height)),
+            rect(sx+x,628.0-sy-53.0,2.0,height),2,alpha)
+    }
+    sprite(c,sx+52.0,sy,104.0,58.0,rect(248.0,8.0,104.0,58.0))
+    call(ctx,c"restoreGraphicsState")
+}
+
 priv fn header(c:Canvas,s:State,t:u64) needs { UI } {
     for i in 0..10 {
         let w=i.to_f64()+1.0
@@ -63,10 +87,7 @@ priv fn header(c:Canvas,s:State,t:u64) needs { UI } {
         box(c,rect(0.0,10.0,352.0,52.0),0.0,c.head)
     }
     let f=if s.animate && t>=s.opened && t-s.opened<880 { (t-s.opened)/55 } else { 0 }
-    call(UI.cls(c"NSGraphicsContext"),c"saveGraphicsState")
-    call(path(c,rect(212.0,10.0,140.0,51.0),0.0),c"addClip")
-    sprite(c,18.0+(f%4).to_f64()*192.0,179.0+(f/4).to_f64()*64.0,156.0,58.0,rect(196.0,8.0,156.0,58.0))
-    call(UI.cls(c"NSGraphicsContext"),c"restoreGraphicsState")
+    harbor(c,f)
     if c.night { night_line(c) } else { box(c,rect(0.0,61.0,352.0,1.0),0.0,0xcfe3ef) }
     let title=if s.page=="settings" { "Settings" } else if s.page=="details" { "Details" } else { "PortPulse" }
     let x=30.0+label(c,title,16.0,24.0,108.0,18.0,0.62,c.ink)
